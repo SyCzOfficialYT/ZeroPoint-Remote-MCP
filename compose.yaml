@@ -1,0 +1,22 @@
+services:
+  gateway:
+    build: .
+    env_file: .env
+    environment:
+      ZP_BIND: 0.0.0.0
+      ZP_PORT: "8787"
+    ports:
+      - "127.0.0.1:8787:8787"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
