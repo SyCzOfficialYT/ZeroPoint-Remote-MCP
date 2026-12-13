@@ -48,7 +48,9 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator-reported P060 controlled test tunnel interruption: supervisor restarted SSH after a two-second retry delay; both alternate loopback forwards restored gateway health and identity HTTP 200. Existing production tunnels retained.
 - [x] Operator screenshot shows enabled DSM root boot-triggered tunnel task; operator reported HTTPS gateway health and identity discovery HTTP 200 after migration instructions. Actual ChatGPT inventory returned four online agents, 27 agent tools plus two gateway tools, and probe status succeeded.
 - [x] Operator screenshot confirms both migrated reverse proxy destinations (alternate loopback tunnel ports). Actual ChatGPT inventory and read-only smoke tests for all four agents succeeded after migration: probe status, workspace fixture read, process profiles, and document listing.
-- [ ] Verify DSM task after a real reboot, upgrade native agents, test isolated backup restore, patching and production logging.
+- [x] Operator reported successful rolling update; actual ChatGPT read-only smoke tests for all four agents succeeded afterward. Container image tags and live watchdog fault recovery were not independently inspected.
+- [ ] Verify DSM task after a real reboot, actual installed image revisions, live watchdog recovery, isolated backup restore, patching and production logging.
+- [ ] P061 portable native agent candidate: verify Windows/Linux CI and actual Windows and Android/Termux enrollment with read-only fixture; no full host access or arbitrary shell.
 - [ ] Confirm remaining usage limits of the chosen AI client/hosting infrastructure. ZeroPoint itself has no monthly call quota.
 
 ## Evidence
