@@ -4,7 +4,7 @@ Do not expose a gateway until the CI results for your exact revision are green a
 
 ## 1. Gateway (Linux Docker host)
 
-Clone the private repository using your own authenticated GitHub session. Copy .env.example to .env, set ZP_PUBLIC_URL to your actual HTTPS origin, and generate independent client and device tokens using Node crypto or openssl rand -hex 32. Restrict file access (chmod 600 .env on Unix).
+Clone the private repository using your own authenticated GitHub session. Generate a private .env with node scripts/setup-gateway.mjs https://YOUR-HOST docker, or copy .env.example to .env, set ZP_PUBLIC_URL to your actual HTTPS origin, and generate independent client and device tokens using Node crypto or openssl rand -hex 32. Restrict file access (chmod 600 .env on Unix).
 
 Use the enrollment helper to create device configuration files. Set ZP_DEVICES to the compact JSON map of your enrolled devices. Compose uses a loopback port binding; Caddy or another trusted reverse proxy on the same host terminates HTTPS.
 
@@ -54,6 +54,6 @@ The gateway is an OAuth resource server, not an authorization server. It validat
 
 ## 4. Validation and rollback
 
-Verify gateway health, dashboard authentication, and that only your intended device shows online. Start with a harmless read of a test fixture you own. Review tool allowlists before enabling any write or command tools. Stop the agent to disconnect immediately. Revoke a device by removing its token from ZP_DEVICES and restarting the gateway. If a deployment fails, stop it with docker compose down and check out the last verified revision; retain secrets outside Git. Rotate any suspected compromised token.
+Run node --env-file=.env scripts/check-gateway.mjs for the public HTTPS preflight. Verify gateway health, dashboard authentication, and that only your intended device shows online. Start with a harmless read of a test fixture you own. Review tool allowlists before enabling any write or command tools. Stop the agent to disconnect immediately. Revoke a device by removing its token from ZP_DEVICES and restarting the gateway. If a deployment fails, stop it with docker compose down and check out the last verified revision; retain secrets outside Git. Rotate any suspected compromised token.
 
 GitHub Actions covers the local gateway and mock relay, engine discovery, isolated file read, and a container smoke test; it does not validate real hosts, Termux, public TLS or a live ChatGPT account.
