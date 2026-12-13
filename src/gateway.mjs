@@ -9,7 +9,7 @@ import { verifyOwnerToken } from './oauth.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { MAX_FRAME, DEVICE_ID, secret, equalSecret, bearer, secureUrl, deviceSecrets, parseFrame, cleanTools } from './security.mjs';
+import { MAX_FRAME, DEVICE_ID, secret, equalSecret, bearer, secureUrl, deviceSecrets, parseFrame, cleanTools, validToolArguments } from './security.mjs';
 
 const env = process.env;
 const publicUrl = secureUrl(env.ZP_PUBLIC_URL, 'https:').origin;
@@ -55,6 +55,7 @@ function disconnect(id, device) {
   for (const [key, p] of device.pending) { clearTimeout(p.timer); p.resolve(errorResult('Device disconnected; outcome may be unknown. Do not retry mutations blindly.')); device.pending.delete(key); }
 }
 function invoke(id, name, args, actor) {
+  if(!validToolArguments(args))return errorResult('Tool arguments exceed safe structure limits');
   const d = live.get(id);
   if (!d || d.ws.readyState !== WebSocket.OPEN || !d.tools.has(name)) return errorResult('Device/tool unavailable; refresh tool list');
   if (d.pending.size >= 16) return errorResult('Device busy; concurrency safeguard reached');
