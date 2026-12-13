@@ -10,6 +10,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Filename/content search pagination passed on Windows and Linux in run 49153088274; document initialization race failed the overall run and was addressed.
 - [x] Windows and Linux including XLSX and DOCX round trips, PDF text extraction and filename/content search pagination passed in run 49154208266; latest revision must still pass.
 - [x] Keycloak/PostgreSQL login, consent, S256 PKCE exchange, code replay rejection and JWT-authenticated MCP requests passed in run 49155267381 after explicit subject mapping. Owner validation remains mandatory.
+- [x] Native workspace lifecycle, permission modes, revision checks and path rejection passed on Linux and Windows in run 49169978699. Docker and identity jobs passed; legacy engine audit remains blocked.
 - [ ] PDF creation/modification and additional native document parity tests.
 - [x] Root and minimal gateway dependency lockfiles generated and SHA-256 checked (run 49153668028).
 - [ ] BLOCKED: locked dependency audit run 49153917541 reports 0 gateway advisories but 10 upstream-engine advisories (4 high). See [SECURITY.md](../SECURITY.md). No automatic remediation is available; review/replace affected dependencies before release.
@@ -31,6 +32,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator-reported CachyOS managed enrollment acceptance: admin authorization, pairing, redemption, replay denial, persistence after gateway restart and revocation all passed (2026-12-13). No real agent was enrolled.
 - [x] Actual ChatGPT list_paired_devices and ping_device calls confirmed enrolled isolated CachyOS probe online, two advertised device tools and fresh heartbeat (2026-12-13).
 - [x] Actual ChatGPT tool discovery refreshed; probe_status and read_fixture both succeeded against the isolated CachyOS container (2026-12-13). The exact fixture content was returned.
+- [x] Operator-reported native workspace local acceptance and minimal image npm audit passed on CachyOS (2026-12-13, revision b3d1ee8).
+- [ ] Enroll native workspace agent with a dedicated disposable mount and verify reads, creates, revision-checked replacement and searches from ChatGPT.
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
