@@ -9,3 +9,5 @@ coverage/
 
 !.env.auth.example
 identity/local/
+
+.state/
