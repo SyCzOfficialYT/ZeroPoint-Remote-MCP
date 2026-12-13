@@ -6,6 +6,8 @@
 !src/**
 !scripts/
 !scripts/eve-adapter.mjs
+!scripts/admin-client.mjs
+!scripts/live-view.mjs
 !test/
 !test/admin-batch.test.mjs
 !Dockerfile.admin-test
