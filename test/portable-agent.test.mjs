@@ -27,3 +27,20 @@ test('portable agent defaults to scoped read-only without process tools',async t
   assert.equal((await c.execute('portable_info',{unexpected:true})).isError,true);
   await assert.rejects(createPortableBackend(root,{mode:'all'}));
 });
+
+test('native bundle staging excludes secrets and legacy dependencies',async t=>{
+  const {execFileSync}=await import('node:child_process');
+  const {readFile,readdir}=await import('node:fs/promises');
+  const {fileURLToPath}=await import('node:url');
+  const parent=await mkdtemp(join(tmpdir(),'zp-bundle-'));
+  t.after(()=>rm(parent,{recursive:true,force:true}));
+  const target=join(parent,'bundle');
+  const script=fileURLToPath(new URL('../scripts/prepare-native.mjs',import.meta.url));
+  execFileSync(process.execPath,[script,target]);
+  const pkg=JSON.parse(await readFile(join(target,'package.json'),'utf8'));
+  assert.ok(pkg.dependencies.ws);
+  assert.equal(pkg.dependencies['@wonderwhy-er/desktop-commander'],undefined);
+  assert.deepEqual((await readdir(target)).sort(),['.gitignore','SHA256SUMS','package-lock.json','package.json','src','workspace'].sort());
+  assert.match(await readFile(join(target,'workspace','hello.txt'),'utf8'),/P061/);
+  assert.throws(()=>execFileSync(process.execPath,[script,target],{stdio:'pipe'}));
+});
