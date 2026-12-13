@@ -1,5 +1,6 @@
 *
-!package.json
+!gateway/
+!gateway/package.json
 !src/
 !src/**
 !web/
