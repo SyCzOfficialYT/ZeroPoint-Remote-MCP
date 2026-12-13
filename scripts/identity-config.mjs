@@ -21,6 +21,7 @@ export function realmConfig(rawResource,clientId,rawRedirect,publicClient=false)
       implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,
       consentRequired:true,redirectUris:[redirect.href],webOrigins:[],
       attributes:{'pkce.code.challenge.method':'S256','oauth2.device.authorization.grant.enabled':'false'},
+      protocolMappers:[{name:'ZeroPoint owner subject',protocol:'openid-connect',protocolMapper:'oidc-sub-mapper',config:{'access.token.claim':'true','introspection.token.claim':'true'}}],
       defaultClientScopes:['basic','zeropoint:access'],optionalClientScopes:[]}]
   };
 }
