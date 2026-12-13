@@ -22,6 +22,15 @@ if(existsSync(envFile)||existsSync(realmDir))throw Error('Refusing to overwrite 
 const origin='https://127.0.0.1:18443',resource='https://mcp.example.invalid/mcp',callback='https://client.example.invalid/callback';
 const issuer=origin+'/realms/zeropoint',clientId='zp-ci-client';
 const rand=()=>randomBytes(32).toString('hex');
+function availableTestImage(){
+  // Source tags are not proof that a corresponding container has been published.
+  // Choose only an explicitly reviewed test candidate, never a floating latest tag.
+  for(const tag of ['26.6.5','26.6.4','26.5.6','26.4.7']){
+    const image='quay.io/keycloak/keycloak:'+tag;
+    try{execFileSync('docker',['manifest','inspect',image],{stdio:'ignore',timeout:30000});console.log('CI identity image: '+image);return image;}catch{}
+  }
+  throw Error('No approved Keycloak test image is available in the registry');
+}
 const owner=randomUUID(),password=rand(),clientSecret=rand();
 const dockerArgs=['compose','--env-file',envFile,'-f','compose.auth.yaml','-p','zp-auth-ci'];
 const compose=(...args)=>execFileSync('docker',[...dockerArgs,...args],{stdio:'inherit'});
@@ -80,7 +89,7 @@ try{
   realm.users=[{id:owner,username:'ci-owner',enabled:true,email:'ci-owner@example.invalid',emailVerified:true,firstName:'CI',lastName:'Owner',credentials:[{type:'password',value:password,temporary:false}]}];
   mkdirSync(realmDir,{recursive:true});created=true;
   writeFileSync(realmDir+'/zeropoint-realm.json',JSON.stringify(realm),{flag:'wx',mode:0o644});
-  writeFileSync(envFile,['ZP_POSTGRES_IMAGE=postgres:17','ZP_KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.6.5','ZP_ID_ORIGIN='+origin,'ZP_ID_DB_PASSWORD='+rand(),'ZP_ID_ADMIN_USERNAME=ci-bootstrap','ZP_ID_ADMIN_PASSWORD='+rand()].join('\n')+'\n',{flag:'wx',mode:0o600});
+  writeFileSync(envFile,['ZP_POSTGRES_IMAGE=postgres:17','ZP_KEYCLOAK_IMAGE='+availableTestImage(),'ZP_ID_ORIGIN='+origin,'ZP_ID_DB_PASSWORD='+rand(),'ZP_ID_ADMIN_USERNAME=ci-bootstrap','ZP_ID_ADMIN_PASSWORD='+rand()].join('\n')+'\n',{flag:'wx',mode:0o600});
   proxy=https.createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{
     const headers={...req.headers,host:'127.0.0.1:18443','x-forwarded-host':'127.0.0.1:18443','x-forwarded-port':'18443','x-forwarded-proto':'https','x-forwarded-for':'127.0.0.1'};
     delete headers.forwarded;
