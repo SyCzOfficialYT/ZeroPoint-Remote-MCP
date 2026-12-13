@@ -21,3 +21,36 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm test
+      - name: Validate Bash launcher
+        if: runner.os == 'Linux'
+        run: bash -n scripts/start-agent.sh
+      - name: Validate PowerShell launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/start-agent.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Write-Error; exit 1 }
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify local container
+        shell: bash
+        run: |
+          docker build -t zeropoint-ci .
+          TOKEN=$(openssl rand -hex 32)
+          DEVICE=$(openssl rand -hex 32)
+          printf 'ZP_PUBLIC_URL=https://ci.example.com\nZP_CLIENT_TOKEN=%s\nZP_DEVICES={"test":"%s"}\n' "$TOKEN" "$DEVICE" > .env
+          trap 'docker compose down --remove-orphans; rm -f .env' EXIT
+          docker compose config --quiet
+          docker compose up -d --no-build || docker compose up -d --build
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8787/health; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8787/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/status)" = 401
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/status | grep '"monthlyQuota":null'
