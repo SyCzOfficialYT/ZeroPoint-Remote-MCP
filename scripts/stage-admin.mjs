@@ -1,9 +1,9 @@
 // P070: stage and verify a release from an explicitly trusted, full Git commit.
 import {execFileSync} from 'node:child_process';
-import {mkdir,writeFile,readFile,lstat,realpath} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,lstat,rename,unlink} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 const files=['src/fixture-agent.mjs','src/security.mjs','src/workspace.mjs','src/process-engine.mjs','src/portable-agent.mjs','src/admin-engine.mjs','src/admin-agent.mjs','gateway/package.json','gateway/package-lock.json','admin-policy.example.json'];
 const installedName=p=>p.startsWith('gateway/')?p.slice(8):p;
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -39,8 +39,17 @@ export async function verifyAdmin(revision,target,repo=repository){
   }
   return {revision,verifiedFiles:files.length};
 }
+// Local selection only, not a remote update endpoint. Previous release directories remain intact.
+export async function selectAdmin(revision,target,selection,repo=repository){
+  const verified=await verifyAdmin(revision,target,repo);
+  const selected={...verified,directory:resolve(target)};
+  const temp=selection+'.'+randomBytes(8).toString('hex')+'.tmp';
+  try{await writeFile(temp,JSON.stringify(selected)+'\n',{flag:'wx',mode:0o600});await rename(temp,selection)}
+  finally{await unlink(temp).catch(()=>{})}
+  return selected;
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
-  const [action,revision,target]=process.argv.slice(2);
-  if(!['stage','verify'].includes(action)||!target)throw Error('Usage: node scripts/stage-admin.mjs stage|verify FULL_COMMIT NEW_DIRECTORY');
-  console.log(JSON.stringify(await (action==='stage'?stageAdmin:verifyAdmin)(revision,resolve(target))));
+  const [action,revision,target,selection]=process.argv.slice(2);
+  if(!['stage','verify','select'].includes(action)||!target||(action==='select'&&!selection))throw Error('Usage: node scripts/stage-admin.mjs stage|verify FULL_COMMIT DIRECTORY; select FULL_COMMIT DIRECTORY POINTER');
+  console.log(JSON.stringify(action==='select'?await selectAdmin(revision,resolve(target),resolve(selection)):await (action==='stage'?stageAdmin:verifyAdmin)(revision,resolve(target))));
 }
