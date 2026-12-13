@@ -34,7 +34,9 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Actual ChatGPT tool discovery refreshed; probe_status and read_fixture both succeeded against the isolated CachyOS container (2026-12-13). The exact fixture content was returned.
 - [x] Operator-reported native workspace local acceptance and minimal image npm audit passed on CachyOS (2026-12-13, revision b3d1ee8).
 - [x] Actual ChatGPT workspace agent acceptance on dedicated disposable mount (2026-12-13): workspace info, directory listing, metadata, multiple-file read, directory and file creation, revision-checked replacement, filename and text search passed. Stale revision, existing-file overwrite and traversal were rejected; final content verified unchanged after rejected mutations.
-- [ ] Investigate single-file read result presentation: read_file returned an empty client result twice, while read_multiple_files returned exact contents and hashes. Do not mark the entire workspace tool surface fully accepted.
+- [x] Operator-reported native 0.2 local container acceptance: updated single-file text result contract and process lifecycle tests passed (revision 058fff5).
+- [ ] Verify updated single-file read from ChatGPT; previous client result was empty while multiple-file reads worked.
+- [ ] Enroll isolated diagnostic process agent and verify profile listing, startup, stdin/output, session listing and termination through ChatGPT. No arbitrary host command execution is enabled.
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
