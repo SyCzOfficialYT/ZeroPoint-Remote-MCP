@@ -18,7 +18,7 @@ Gateway: copy .env.example to .env, set public hostname and unique tokens, confi
 
 Agent: create a separate private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_TOKEN, ZP_GATEWAY and ZP_ALLOWED_TOOLS (comma-separated actual upstream tool names). Start node --env-file=.env.agent src/agent.mjs. Read-only example: read_file,list_directory,get_file_info. Add other tools deliberately after review. Explicit wildcard opts into the complete local catalog, including tools capable of arbitrary code execution; only use it on a machine you own and intend to administer. Do not run as root or administrator.
 
-Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Authorization: Bearer YOUR_CLIENT_TOKEN if supported. OAuth clients can use an external identity provider with JWT access tokens: set issuer, JWKS and audience; grant the zeropoint:access scope only to the owner. The gateway publishes OAuth protected-resource metadata. An external authorization server must implement the client's registration/authorization requirements (including PKCE). ChatGPT custom connector compatibility and account eligibility have not been tested.
+Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Authorization: Bearer YOUR_CLIENT_TOKEN if supported. OAuth clients can use an external identity provider with JWT access tokens: set issuer, JWKS, audience and the exact owner subject in ZP_OAUTH_OWNER_SUB; grant the zeropoint:access scope only to the owner. The gateway publishes OAuth protected-resource metadata. An external authorization server must implement the client's registration/authorization requirements (including PKCE). ChatGPT custom connector compatibility and account eligibility have not been tested.
 
 ## Operational notes
 
@@ -32,7 +32,7 @@ Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Auth
 
 ## Tests
 
-npm run check and npm test cover syntax and pure validation logic. End-to-end MCP, OAuth, Windows/Linux device reconnect and document parity must be tested separately.
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. OAuth, real-device reconnect and document parity must be tested separately.
 
 ## License
 
