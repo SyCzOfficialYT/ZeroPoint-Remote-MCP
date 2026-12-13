@@ -111,7 +111,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   }
   await sample();const interval=setInterval(()=>void sample().catch(()=>{}),5000);interval.unref();
   add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],scope:'local account, dedicated workspace; no OS privilege granted'}));
-  add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),async()=>await sample());
+  add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),()=>history.at(-1));
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
   if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
     const amd=[];let nvidia=null;
