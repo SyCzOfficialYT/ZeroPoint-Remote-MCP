@@ -1,2 +1,39 @@
-# ZeroPoint-Remote-MCP
-Self-hosted cross-platform Remote MCP for AI-driven system administration, development and desktop automation.
+# ZeroPoint Remote MCP
+
+Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
+
+**Status: 0.1.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+
+## Architecture
+
+AI client -> HTTPS /mcp -> ZeroPoint gateway -> authenticated outbound WSS /device -> local MCP agent -> local stdio Desktop Commander.
+
+Each device has a unique ID and random token. Tools are discovered from the local engine and namespaced, e.g. h3x__read_file. Agent processes remain running across network reconnects. The agent runs visibly with the launching user's privileges and stops on Ctrl+C. Commands are never replayed automatically.
+
+## Setup
+
+Requires Node.js >=22.12, a trusted TLS reverse proxy, and a private network or appropriately secured public host. Run npm install on gateway and device after reviewing dependency integrity. Generate each secret separately using node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))". Never commit secrets.
+
+Gateway: copy .env.example to .env, set public hostname and unique tokens, configure Caddy or another TLS reverse proxy using Caddyfile.example, then run node --env-file=.env src/gateway.mjs. Bind to loopback unless using a separately secured container network.
+
+Agent: create a separate private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_TOKEN, ZP_GATEWAY and ZP_ALLOWED_TOOLS (comma-separated actual upstream tool names). Start node --env-file=.env.agent src/agent.mjs. Read-only example: read_file,list_directory,get_file_info. Add other tools deliberately after review. Explicit wildcard opts into the complete local catalog, including tools capable of arbitrary code execution; only use it on a machine you own and intend to administer. Do not run as root or administrator.
+
+Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Authorization: Bearer YOUR_CLIENT_TOKEN if supported. OAuth clients can use an external identity provider with JWT access tokens: set issuer, JWKS and audience; grant the zeropoint:access scope only to the owner. The gateway publishes OAuth protected-resource metadata. An external authorization server must implement the client's registration/authorization requirements (including PKCE). ChatGPT custom connector compatibility and account eligibility have not been tested.
+
+## Operational notes
+
+- Current implementation is single-owner: authorized client tokens can access all enrolled devices. No per-user ACLs, dashboard, pairing codes, session cancellation, or push tool-list notifications yet.
+- Refresh the client's tool discovery after connecting a device. All tool names are namespaced; exact third-party tool names and remote account tools are not replicated.
+- Local stdio tools may have their own configuration, security controls, telemetry and network behavior. Review upstream settings and dependency behavior before use; no vendor remote pairing command is invoked.
+- 16 concurrent calls per device, 8 MiB messages and bounded timeouts are safeguards, not monthly quotas. Timed-out operations may continue locally; inspect before retrying.
+- Audit events log tool name, device, actor, request ID and result status, not arguments or tokens. Gateway configuration and tokens are environment-based; revoke a device by removing its token and restarting the gateway.
+- Linux, Windows, macOS and Termux require separate integration tests; upstream support varies. Do not assume that native document or terminal functions work on every platform.
+- Use only for authorized systems. Keep TLS certificate verification enabled. Treat a full-access MCP credential as equivalent to a shell login. Prefer restricted OS accounts, upstream allowlists and private network access.
+
+## Tests
+
+npm run check and npm test cover syntax and pure validation logic. End-to-end MCP, OAuth, Windows/Linux device reconnect and document parity must be tested separately.
+
+## License
+
+The upstream local engine is MIT-licensed (Copyright 2024–2025 Eduard Ruzga and Desktop Commander Contributors); see its original license at https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/LICENSE. ZeroPoint's own code is currently private; no distribution license is granted by this README.

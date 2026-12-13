@@ -1,0 +1,130 @@
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { MAX_FRAME, DEVICE_ID, secret, equalSecret, bearer, secureUrl, deviceSecrets, parseFrame, cleanTools } from './security.mjs';
+
+const env = process.env;
+const publicUrl = secureUrl(env.ZP_PUBLIC_URL, 'https:').origin;
+const resource = publicUrl + '/mcp';
+const devices = deviceSecrets(env.ZP_DEVICES);
+const staticToken = env.ZP_CLIENT_TOKEN ? secret(env.ZP_CLIENT_TOKEN, 'Client token') : null;
+if (staticToken && [...devices.values()].includes(staticToken)) throw new Error('Client and device tokens must differ');
+const issuer = env.ZP_OAUTH_ISSUER;
+const audience = env.ZP_OAUTH_AUDIENCE || resource;
+const jwks = issuer ? createRemoteJWKSet(secureUrl(env.ZP_OAUTH_JWKS, 'https:')) : null;
+if (issuer) secureUrl(issuer, 'https:');
+if (!staticToken && !issuer) throw new Error('Configure client authentication');
+const scope = 'zeropoint:access';
+const live = new Map();
+const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
+const reply = (res, code, body) => { res.writeHead(code, {'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(body)); };
+const errorResult = text => ({isError:true,content:[{type:'text',text}]});
+async function authorize(req) {
+  const token = bearer(req.headers.authorization);
+  if (staticToken && equalSecret(token, staticToken)) return 'local-owner';
+  if (!jwks || !token) return null;
+  try {
+    const {payload} = await jwtVerify(token, jwks, {issuer,audience,algorithms:['RS256','ES256'],requiredClaims:['exp','sub']});
+    return typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope) ? payload.sub : null;
+  } catch { return null; }
+}
+function disconnect(id, device) {
+  if (live.get(id) === device) live.delete(id);
+  for (const [key, p] of device.pending) { clearTimeout(p.timer); p.resolve(errorResult('Device disconnected; outcome may be unknown. Do not retry mutations blindly.')); device.pending.delete(key); }
+}
+function invoke(id, name, args, actor) {
+  const d = live.get(id);
+  if (!d || d.ws.readyState !== WebSocket.OPEN || !d.tools.has(name)) return errorResult('Device/tool unavailable; refresh tool list');
+  if (d.pending.size >= 16) return errorResult('Device busy; concurrency safeguard reached');
+  return new Promise(resolve => {
+    const key = randomUUID();
+    const timer = setTimeout(() => {
+      d.pending.delete(key); resolve(errorResult('Request timed out; execution may still be running. Inspect before retrying.'));
+    }, 90000);
+    d.pending.set(key, {resolve,timer});
+    log('tool_call',{actor,device:id,tool:name,request:key});
+    try {
+      const frame = JSON.stringify({type:'call',id:key,name,args});
+      if (Buffer.byteLength(frame) > MAX_FRAME) throw new Error('Too large');
+      d.ws.send(frame, err => {
+        if (err && d.pending.delete(key)) { clearTimeout(timer); resolve(errorResult('Transport failed; outcome may be unknown')); }
+      });
+    } catch { d.pending.delete(key); clearTimeout(timer); resolve(errorResult('Unable to send request')); }
+  });
+}
+function makeMcp(actor) {
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.1.0'}, {capabilities:{tools:{}}});
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
+    {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+    ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
+  ]}));
+  server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify([...devices.keys()].map(id=>({id,online:live.has(id),tools:live.get(id)?.tools.size||0})))}]};
+    const split = params.name.indexOf('__');
+    if (split < 1) return errorResult('Unknown tool');
+    return await invoke(params.name.slice(0,split),params.name.slice(split+2),params.arguments||{},actor);
+  });
+  return server;
+}
+const server = http.createServer(async (req,res) => {
+  try {
+    const path = new URL(req.url,'http://localhost').pathname;
+    if (req.method === 'GET' && path === '/health') return reply(res,200,{status:'ok'});
+    if (req.method === 'GET' && issuer && (path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource'))
+      return reply(res,200,{resource,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']});
+    if (path !== '/mcp') return reply(res,404,{error:'not_found'});
+    // No browser cross-origin access; non-browser MCP clients need no Origin.
+    if (req.headers.origin && req.headers.origin !== publicUrl) return reply(res,403,{error:'invalid_origin'});
+    const actor = await authorize(req);
+    if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
+    if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
+    let bytes=0; const chunks=[];
+    for await (const chunk of req) { bytes+=chunk.length; if(bytes>MAX_FRAME) {reply(res,413,{error:'too_large'});return;} chunks.push(chunk); }
+    let body;
+    try {body=JSON.parse(Buffer.concat(chunks).toString());} catch {return reply(res,400,{error:'invalid_json'});}
+    const mcp=makeMcp(actor);
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+    res.on('close',()=>{void mcp.close().catch(()=>{});});
+    await mcp.connect(transport);
+    await transport.handleRequest(req,res,body);
+  } catch (e) {log('http_error',{message:String(e.message)});if(!res.headersSent)reply(res,500,{error:'internal_error'});else res.end();}
+});
+const wss = new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false});
+server.on('upgrade',(req,socket,head)=>{
+  const path = new URL(req.url,'http://localhost').pathname;
+  const id = req.headers['x-zeropoint-device'];
+  if(path !== '/device' || typeof id !== 'string' || !DEVICE_ID.test(id) ||
+     !devices.has(id) || !equalSecret(bearer(req.headers.authorization),devices.get(id))) {
+    socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');return;
+  }
+  wss.handleUpgrade(req,socket,head,ws=>{
+    const d={ws,tools:new Map(),pending:new Map(),alive:true,ready:false};
+    const handshake=setTimeout(()=>ws.close(1008,'Catalog required'),10000);
+    ws.on('pong',()=>{d.alive=true;});
+    ws.on('message',raw=>{
+      try {
+        const f=parseFrame(raw);
+        if(f.type==='hello'&&!d.ready) {
+          d.tools=cleanTools(f.tools);d.ready=true;clearTimeout(handshake);
+          const old=live.get(id);if(old){disconnect(id,old);old.ws.close(1000,'Replaced by new connection');}
+          live.set(id,d);log('device_online',{device:id,tools:d.tools.size});
+        } else if(f.type==='result'&&d.ready) {
+          const p=d.pending.get(f.id);if(!p)return;
+          d.pending.delete(f.id);clearTimeout(p.timer);
+          p.resolve(f.result && Array.isArray(f.result.content) ? f.result : errorResult('Invalid device response'));
+          log('tool_result',{device:id,request:f.id,error:!!f.result?.isError});
+        } else ws.close(1008,'Invalid message');
+      } catch {ws.close(1008,'Invalid frame');}
+    });
+    ws.on('error',()=>ws.terminate());
+    ws.on('close',()=>{clearTimeout(handshake);disconnect(id,d);log('device_offline',{device:id});});
+  });
+});
+const heartbeat=setInterval(()=>{for(const d of live.values()){if(!d.alive){d.ws.terminate();continue;}d.alive=false;d.ws.ping();}},20000);
+heartbeat.unref();
+server.requestTimeout=120000;
+server.listen(Number(env.ZP_PORT||8787),env.ZP_BIND||'127.0.0.1',()=>log('gateway_ready',{resource}));
