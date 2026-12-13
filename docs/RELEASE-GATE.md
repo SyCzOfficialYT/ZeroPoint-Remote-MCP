@@ -30,7 +30,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator-reported local Docker build, healthy gateway, unauthenticated status HTTP 401 and administrator status HTTP 200 on CachyOS (2026-12-13, revision 1a153ff). Local-only smoke test; no public TLS, OAuth or device execution claimed.
 - [x] Operator-reported CachyOS managed enrollment acceptance: admin authorization, pairing, redemption, replay denial, persistence after gateway restart and revocation all passed (2026-12-13). No real agent was enrolled.
 - [x] Actual ChatGPT list_paired_devices and ping_device calls confirmed enrolled isolated CachyOS probe online, two advertised device tools and fresh heartbeat (2026-12-13).
-- [ ] Refresh client tool discovery and invoke the isolated read_fixture tool from ChatGPT; the current client catalog exposes only the two gateway management tools.
+- [x] Actual ChatGPT tool discovery refreshed; probe_status and read_fixture both succeeded against the isolated CachyOS container (2026-12-13). The exact fixture content was returned.
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
@@ -43,4 +43,4 @@ Record the tested commit SHA, workflow run links, deployment date, platform vers
 
 ## Status
 
-Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining parity tests and deployment validation. The operator has deployed the gateway and identity service; an actual ChatGPT connector call succeeded. An isolated fixture probe has connected successfully and is visible from ChatGPT; its device-specific tool calls remain unverified. It is not the full desktop engine. Do not treat simulated CI infrastructure as production.
+Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining parity tests and deployment validation. The operator has deployed the gateway and identity service; an actual ChatGPT connector call succeeded. An isolated fixture probe has connected successfully and is visible from ChatGPT; its device-specific status and fixture read calls succeeded. It is not the full desktop engine. Do not treat simulated CI infrastructure as production.
