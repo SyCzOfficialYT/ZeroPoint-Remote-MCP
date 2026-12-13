@@ -141,7 +141,7 @@ export async function createWorkspace(root,{writable=false}={}){
     }
   }
   return {tools:catalog,execute(name,a){
-    const task=queue.then(async()=>{try{return ok(await dispatch(name,a));}catch(e){return fail(e.code?'Workspace operation failed: '+e.code:String(e.message));}});
+    const task=queue.then(async()=>{try{const value=await dispatch(name,a);return name==='read_file'?{content:[{type:'text',text:'Path: '+value.path+'\nSHA-256: '+value.sha256+'\nBytes: '+value.bytes+'\n\n'+value.content}]}:ok(value);}catch(e){return fail(e.code?'Workspace operation failed: '+e.code:String(e.message));}});
     queue=task.catch(()=>{});return task;
   }};
 }
