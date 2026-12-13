@@ -1,0 +1,59 @@
+name: Dependency compatibility candidates
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/dependency-candidates.yml
+permissions:
+  contents: read
+jobs:
+  candidates:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        candidate: [excel, excel-zod]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Apply experimental overrides only to the disposable checkout
+        shell: bash
+        env:
+          CANDIDATE: ${{ matrix.candidate }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const p=JSON.parse(readFileSync('package.json','utf8'));
+          p.overrides={
+            ...p.overrides,
+            exceljs:{unzipper:'0.12.5',uuid:'11.1.1'}
+          };
+          if(process.env.CANDIDATE==='excel-zod'){
+            p.overrides['@wonderwhy-er/desktop-commander']={zod:'4.6.7'};
+            p.overrides['zod-to-json-schema']={zod:'4.6.7'};
+          }
+          writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');
+          JS
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run existing compatibility suite without suppressing failures
+        run: npm test
+      - name: Check candidate audit
+        if: always()
+        shell: bash
+        run: npm audit --omit=dev --audit-level=high
+      - name: Keep candidate manifests for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ matrix.os }}-${{ matrix.candidate }}
+          path: |
+            package.json
+            package-lock.json
+          retention-days: 7
