@@ -2,10 +2,10 @@ import { timingSafeEqual } from 'node:crypto';
 
 export const MAX_FRAME = 8 * 1024 * 1024;
 export const DEVICE_ID = /^[a-z][a-z0-9-]{0,23}$/;
-export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,39}$/;
+export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,38}$/;
 
 export function secret(value, label) {
-  if (typeof value !== 'string' || value.length < 32)
+  if (typeof value !== 'string' || value.length < 32 || /^(REPLACE|CHANGE|EXAMPLE)/i.test(value))
     throw new Error(label + ' must contain at least 32 characters of random secret material');
   return value;
 }
