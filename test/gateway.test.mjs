@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -14,10 +17,11 @@ async function port() {
 }
 test('gateway authenticates clients and devices, discovers and routes calls', {timeout:30000}, async t=>{
   const p=await port(), base='http://127.0.0.1:'+p;
-  const clientToken='c'.repeat(64), deviceToken='d'.repeat(64);
-  const child=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,ZP_PUBLIC_URL:'https://mcp.example.com',ZP_BIND:'127.0.0.1',ZP_PORT:String(p),ZP_DEVICES:JSON.stringify({test:deviceToken}),ZP_CLIENT_TOKEN:clientToken,ZP_OAUTH_ISSUER:''},stdio:['ignore','pipe','pipe']});
+  const clientToken='c'.repeat(64), deviceToken='d'.repeat(64), adminToken='a'.repeat(64);
+  const dir=mkdtempSync(join(tmpdir(),'zp-gateway-'));
+  const child=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,ZP_PUBLIC_URL:'https://mcp.example.com',ZP_BIND:'127.0.0.1',ZP_PORT:String(p),ZP_DEVICES:JSON.stringify({test:deviceToken}),ZP_CLIENT_TOKEN:clientToken,ZP_OAUTH_ISSUER:'',ZP_ADMIN_TOKEN:adminToken,ZP_ENROLLMENT_FILE:join(dir,'registry.json')},stdio:['ignore','pipe','pipe']});
   let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
-  t.after(()=>child.kill());
+  t.after(async()=>{if(child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(dir,{recursive:true,force:true});});
   let ready=false;
   for(let i=0;i<100;i++){try{ready=(await fetch(base+'/health')).ok;if(ready)break;}catch{}await sleep(100);}
   assert.ok(ready,logs);
@@ -48,4 +52,18 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   socket.close();await once(socket,'close');
   for(let i=0;i<20;i++){tools=(await client.listTools()).tools;if(!tools.some(x=>x.name==='test__echo'))break;await sleep(100);}
   assert.ok(!tools.some(x=>x.name==='test__echo'));
+  const manage=(action,body,token)=>fetch(base+'/api/enrollment/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await manage('issue',{id:'managed'},clientToken)).status,401);
+  assert.equal((await fetch(base+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+adminToken}})).status,401);
+  const issued=await (await manage('issue',{id:'managed'},adminToken)).json();assert.ok(issued.code);
+  const redeemed=await (await manage('redeem',{id:'managed',code:issued.code},'')).json();assert.ok(redeemed.token);
+  assert.equal((await manage('redeem',{id:'managed',code:issued.code},'')).status,403);
+  const managed=new WebSocket(base.replace('http:','ws:')+'/device',{headers:{Authorization:'Bearer '+redeemed.token,'X-ZeroPoint-Device':'managed'}});
+  t.after(()=>managed.terminate());await once(managed,'open');managed.send(JSON.stringify({type:'hello',tools:[{name:'echo',inputSchema:{type:'object'}}]}));
+  for(let i=0;i<20;i++){if((await status()).devices.some(d=>d.id==='managed'&&d.online))break;await sleep(100);}
+  assert.ok((await status()).devices.some(d=>d.id==='managed'&&d.online));
+  const closed=once(managed,'close');assert.equal((await (await manage('revoke',{id:'managed'},adminToken)).json()).removed,true);await closed;
+  assert.ok(!(await status()).devices.some(d=>d.id==='managed'));
+  const retry=new WebSocket(base.replace('http:','ws:')+'/device',{headers:{Authorization:'Bearer '+redeemed.token,'X-ZeroPoint-Device':'managed'}});
+  const [revoked]=await once(retry,'error');assert.match(revoked.message,/401/);
 });
