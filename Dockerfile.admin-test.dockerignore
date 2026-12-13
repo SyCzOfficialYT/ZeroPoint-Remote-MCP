@@ -1,0 +1,11 @@
+*
+!gateway/
+!gateway/package.json
+!gateway/package-lock.json
+!src/
+!src/**
+!scripts/
+!scripts/eve-adapter.mjs
+!test/
+!test/admin-batch.test.mjs
+!Dockerfile.admin-test
