@@ -7,6 +7,8 @@ services:
       ZP_PORT: "8787"
     ports:
       - "127.0.0.1:8787:8787"
+    volumes:
+      - enrollment:/app/state
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -20,3 +22,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  enrollment:
