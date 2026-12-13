@@ -19,6 +19,8 @@ test('JWT must have valid signature, issuer, audience, owner, scope, client and 
 test('realm requires exact HTTPS redirect, PKCE, consent and no password grant',()=>{
   const r=realmConfig('https://mcp.example.com/mcp','chatgpt','https://example.com/callback');
   const c=r.clients[0];assert.equal(r.registrationAllowed,false);assert.equal(c.publicClient,false);assert.equal(c.directAccessGrantsEnabled,false);assert.equal(c.attributes['pkce.code.challenge.method'],'S256');assert.equal(c.consentRequired,true);
+  assert.ok(c.defaultClientScopes.includes('basic'),'Keycloak basic scope supplies the stable subject claim');
+  assert.ok(!c.defaultClientScopes.includes('profile'),'Avoid unnecessary profile claims');
   assert.equal(r.clientScopes[0].protocolMappers[0].config['included.custom.audience'],'https://mcp.example.com/mcp');
   assert.throws(()=>realmConfig('https://mcp.example.com/mcp','chatgpt','https://example.com/*'));
   assert.throws(()=>realmConfig('http://mcp.example.com/mcp','chatgpt','https://example.com/callback'));
