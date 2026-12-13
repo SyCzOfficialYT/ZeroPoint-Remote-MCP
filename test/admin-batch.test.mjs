@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,writeFile,readFile,symlink} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {createAdminBackend,normalizePolicy,runFixed} from '../src/admin-engine.mjs';
+import {createAccessPolicy} from '../src/access-policy.mjs';
+import {executeEvePlan} from '../scripts/eve-adapter.mjs';
+
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5sAAAAASUVORK5CYII=','base64');
+const parse=r=>{assert.notEqual(r.isError,true,JSON.stringify(r));return JSON.parse(r.content[0].text)};
+async function fixture(t){const root=await mkdtemp(join(tmpdir(),'zp-admin-'));t.after(()=>rm(root,{recursive:true,force:true}));return root}
+test('P062-P068/P072: native admin policy, file edits, transfer, telemetry and local adapters',async t=>{
+  const root=await fixture(t);const calls=[];
+  await writeFile(join(root,'fixture.txt'),'hello world');
+  const runner=async (exe,args,opts)=>{
+    calls.push({exe,args,opts});
+    return {code:0,signal:null,stdout:opts.binary?png:'fixture output',stderr:''};
+  };
+  const b=await createAdminBackend(root,{role:'operator',diagnostics:true,desktop:true,gpu:true,
+    containers:['zp-fixture'],units:['zp-fixture.service'],profiles:[{id:'safe',executable:process.execPath,args:['-e','console.log("fixture")']}]},{runner});
+  t.after(()=>b.close());
+  const call=async(n,a={})=>parse(await b.execute(n,a));
+  const deny=async(n,a={})=>assert.equal((await b.execute(n,a)).isError,true,n);
+  assert.equal((await call('admin_info')).role,'operator');
+  assert.equal((await call('telemetry')).cores>0,true);
+  assert.ok((await call('monitor_history',{limit:2})).samples.length>0);
+  assert.equal((await call('command_profiles')).profiles[0],'safe');
+  assert.equal((await call('run_profile',{profile:'safe'})).code,0);
+  await deny('run_profile',{profile:'unknown'});
+  await deny('run_profile',{profile:'safe',command:'unexpected'});
+  assert.equal((await call('edit_text',{path:'fixture.txt',find:'world',replacement:'ZeroPoint',expected_sha256:sha('hello world')})).bytes,15);
+  assert.equal(await readFile(join(root,'fixture.txt'),'utf8'),'hello ZeroPoint');
+  await deny('edit_text',{path:'fixture.txt',find:'ZeroPoint',replacement:'changed',expected_sha256:sha('hello world')});
+  await call('copy_file',{filename:'fixture.txt',destination:'copy.txt',expected_sha256:sha('hello ZeroPoint')});
+  await deny('copy_file',{filename:'fixture.txt',destination:'copy.txt',expected_sha256:sha('hello ZeroPoint')});
+  const data=Buffer.alloc(50000,173);
+  const u=await call('upload_begin',{filename:'data.bin',bytes:data.length,sha256:sha(data)});
+  await deny('upload_chunk',{id:u.id,offset:1,base64:data.subarray(0,1).toString('base64')});
+  await call('upload_chunk',{id:u.id,offset:0,base64:data.subarray(0,49152).toString('base64')});
+  await deny('upload_finish',{id:u.id});
+  await call('upload_chunk',{id:u.id,offset:49152,base64:data.subarray(49152).toString('base64')});
+  assert.equal((await call('upload_finish',{id:u.id})).sha256,sha(data));
+  assert.deepEqual(await readFile(join(root,'data.bin')),data);
+  const first=await call('download_chunk',{filename:'data.bin',offset:0,expected_sha256:sha(data)});
+  const last=await call('download_chunk',{filename:'data.bin',offset:first.nextOffset,expected_sha256:sha(data)});
+  assert.equal(last.eof,true);
+  assert.deepEqual(Buffer.concat([Buffer.from(first.base64,'base64'),Buffer.from(last.base64,'base64')]),data);
+  await deny('download_chunk',{filename:'data.bin',offset:0,expected_sha256:'0'.repeat(64)});
+  await deny('binary_info',{filename:'../data.bin'});
+  await call('docker_status',{container:'zp-fixture'});
+  await call('docker_logs',{container:'zp-fixture',lines:5});
+  await call('docker_action',{container:'zp-fixture',action:'restart'});
+  await deny('docker_action',{container:'unapproved',action:'stop'});
+  await deny('docker_action',{container:'zp-fixture',action:'exec'});
+  await call('service_status',{unit:'zp-fixture.service'});
+  await call('service_action',{unit:'zp-fixture.service',action:'restart'});
+  await deny('service_action',{unit:'other.service',action:'stop'});
+  assert.ok(calls.some(c=>c.exe==='docker'&&c.args.join(' ')==='restart zp-fixture'));
+  assert.ok(calls.some(c=>c.exe==='systemctl'&&c.args.join(' ')==='--no-ask-password restart zp-fixture.service'));
+  assert.equal(typeof (await call('gpu_info')).available,'boolean');
+  if(process.platform==='linux'){
+    const snap=await b.execute('desktop_snapshot',{});
+    assert.equal(snap.content[0].mimeType,'image/png');
+    await call('desktop_capture',{filename:'capture.png'});
+    await call('desktop_click',{x:10,y:20});
+    await call('desktop_move',{x:30,y:40});
+    await call('desktop_type',{text:'literal text'});
+    await call('desktop_key',{key:'Tab'});
+    await deny('desktop_key',{key:'Super_L'});
+    await deny('desktop_capture',{filename:'../capture.png'});
+  }
+  assert.throws(()=>normalizePolicy({role:'admin'}));
+  const viewer=await createAdminBackend(root,{role:'viewer',diagnostics:true,desktop:true,containers:['zp-fixture']},{runner});
+  t.after(()=>viewer.close());
+  assert.ok(viewer.tools.every(x=>x.annotations.readOnlyHint));
+  assert.equal((await viewer.execute('docker_action',{container:'zp-fixture',action:'stop'})).isError,true);
+  assert.equal((await viewer.execute('upload_begin',{filename:'x',bytes:0,sha256:sha('')})).isError,true);
+});
+test('P062 fixed child runs without inherited agent credentials',async()=>{
+  const result=await runFixed(process.execPath,['-e','console.log(JSON.stringify({ok:true,token:!!process.env.ZP_DEVICE_TOKEN}))']);
+  assert.equal(result.code,0);assert.deepEqual(JSON.parse(result.stdout),{ok:true,token:false});
+});
+test('P069 exact-subject viewer grant is enforced at discovery and call predicate',()=>{
+  const p=createAccessPolicy(JSON.stringify([{subject:'eve-viewer',tools:['admin-fixture__telemetry','admin-fixture__docker_action']}]),'owner');
+  const ro={annotations:{readOnlyHint:true,destructiveHint:false}};
+  const rw={annotations:{readOnlyHint:false,destructiveHint:true}};
+  assert.equal(p.canCall('owner','x',rw),true);
+  assert.equal(p.canCall('eve-viewer','admin-fixture__telemetry',ro),true);
+  assert.equal(p.canCall('eve-viewer','admin-fixture__docker_action',rw),false);
+  assert.equal(p.canCall('eve-viewer','another__telemetry',ro),false);
+  assert.equal(p.canCall('eve-viewer','list_paired_devices',ro),false);
+  assert.equal(p.canCall('unknown','admin-fixture__telemetry',ro),false);
+  assert.throws(()=>createAccessPolicy(JSON.stringify([{subject:'local-owner',tools:[]}]),'owner'));
+});
+test('P071 Eve validates complete read-only plan before execution and stops on failure',async()=>{
+  const t={name:'admin-fixture__telemetry',annotations:{readOnlyHint:true,destructiveHint:false}};
+  const rw={name:'admin-fixture__docker_action',annotations:{readOnlyHint:false,destructiveHint:true}};
+  let calls=0;
+  const client={listTools:async()=>({tools:[t,rw]}),callTool:async()=>{calls++;return {content:[{type:'text',text:'fixture'}]}}};
+  const allowed=new Set([t.name,rw.name]);
+  await assert.rejects(executeEvePlan(client,[{name:t.name,arguments:{}},{name:rw.name,arguments:{}}],allowed));
+  assert.equal(calls,0);
+  const r=await executeEvePlan(client,[{name:t.name,arguments:{}}],allowed);
+  assert.equal(r.success,true);assert.equal(calls,1);
+});
+test('P064/P065 actual isolated X11 capture and pointer input',{skip:process.env.ZP_TEST_X11!=='1'},async t=>{
+  const root=await fixture(t);
+  const b=await createAdminBackend(root,{role:'operator',desktop:true});
+  t.after(()=>b.close());
+  const snap=await b.execute('desktop_snapshot',{});
+  assert.equal(snap.content[0].type,'image',JSON.stringify(snap));
+  assert.ok(Buffer.from(snap.content[0].data,'base64').subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')));
+  const result=parse(await b.execute('desktop_move',{x:40,y:50}));
+  assert.equal(result.code,0,result.stderr);
+  const actual=await runFixed('xdotool',['getmouselocation'],{desktop:true});
+  assert.match(actual.stdout,/x:40 y:50/);
+  assert.equal(parse(await b.execute('desktop_click',{x:40,y:50})).code,0);
+});
