@@ -2,7 +2,7 @@
 
 Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
 
-**Status: 0.7.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+**Status: 0.8.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
@@ -65,7 +65,7 @@ See [the parity matrix](docs/PARITY.md) for verified tool families and outstandi
 
 ## Tests
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. A Linux CI test now starts the real agent with a temporary trusted TLS certificate, checks a read-only tool call over WSS, rejects writes outside the allowlist and tests reconnection. Client-to-gateway MCP uses loopback HTTP in this test. OAuth provider deployment, real hardware and document parity still require separate testing.
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. A Linux CI test now starts the real agent with a temporary trusted TLS certificate, checks a read-only tool call over WSS, rejects writes outside the allowlist and tests reconnection. The extended Linux test also validates the MCP client over HTTPS, including rejection of an untrusted certificate before adding the temporary test CA. The isolated engine test exercises interactive stdin and process output using a bounded child process. These extensions await CI verification. OAuth provider deployment, real hardware and document parity still require separate testing. The HTTPS test requires Node 24 (the CI runtime).
 
 ## License
 
