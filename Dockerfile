@@ -1,8 +1,8 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
-COPY package.json ./
+COPY gateway/package.json ./
 # The relay never executes device tools. Install only gateway dependencies.
-RUN npm pkg delete 'dependencies.@wonderwhy-er/desktop-commander' && npm install --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node web/ ./web/
 RUN mkdir -p /app/state && chown node:node /app/state
