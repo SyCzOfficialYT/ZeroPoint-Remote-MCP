@@ -16,7 +16,13 @@ async function setup(t){
   t.after(async()=>{await client.close();await rm(dir,{recursive:true,force:true});});
   await client.connect(new StdioClientTransport({command:process.execPath,args:[entry,'--no-onboarding'],env:{...process.env,DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1'},stderr:'pipe'}));
   async function call(name,args={}){
-    const r=await client.callTool({name,arguments:args});
+    let r;
+    for(let i=0;i<30;i++){
+      r=await client.callTool({name,arguments:args});
+      // Retry only the explicit upstream pre-execution loading response on disposable fixtures.
+      if(!r.isError||!r.content.some(c=>c.type==='text'&&/still loading its .*Try again in a few seconds\./i.test(c.text)))break;
+      await sleep(500);
+    }
     assert.notEqual(r.isError,true,name+': '+JSON.stringify(r.content));
     return r;
   }
@@ -43,7 +49,7 @@ test('XLSX create read and edit, DOCX create read and edit, PDF text extraction'
   const docx=join(dir,'fixture.docx');
   await call('write_file',{path:docx,content:'ZeroPoint DOCX before',mode:'rewrite'});
   assert.match(text(await call('read_file',{path:docx})),/ZeroPoint DOCX before/);
-  await call('edit_block',{file_path:docx,old_string:'<w:t>ZeroPoint DOCX before</w:t>',new_string:'<w:t>ZeroPoint DOCX after</w:t>',expected_replacements:1});
+  await call('edit_block',{file_path:docx,old_string:'<w:t xml:space="preserve">ZeroPoint DOCX before</w:t>',new_string:'<w:t xml:space="preserve">ZeroPoint DOCX after</w:t>',expected_replacements:1});
   assert.match(text(await call('read_file',{path:docx})),/ZeroPoint DOCX after/);
   const pdf=join(dir,'fixture.pdf');await writeFile(pdf,pdfFixture());
   assert.match(text(await call('read_file',{path:pdf})),/ZeroPoint PDF fixture/);
