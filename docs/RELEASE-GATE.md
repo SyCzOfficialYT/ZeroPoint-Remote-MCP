@@ -29,7 +29,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator-reported local Docker build, healthy gateway, unauthenticated status HTTP 401 and administrator status HTTP 200 on CachyOS (2026-12-13, revision 1a153ff). Local-only smoke test; no public TLS, OAuth or device execution claimed.
 - [x] Operator-reported CachyOS managed enrollment acceptance: admin authorization, pairing, redemption, replay denial, persistence after gateway restart and revocation all passed (2026-12-13). No real agent was enrolled.
 - [ ] Run public HTTPS gateway preflight, then verify harmless read operations through the enrolled device.
-- [ ] Verify actual ChatGPT custom connector eligibility, discovery, OAuth callback, consent and tool calls on the intended account.
+- [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
 - [ ] Verify persistence, backups, rollback, patching, and production logging.
 - [ ] Confirm remaining usage limits of the chosen AI client/hosting infrastructure. ZeroPoint itself has no monthly call quota.
@@ -40,4 +40,4 @@ Record the tested commit SHA, workflow run links, deployment date, platform vers
 
 ## Status
 
-Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining parity tests and deployment validation. The operator has started the isolated gateway on CachyOS. No device agent, public endpoint or ChatGPT account has been connected. Do not treat simulated CI infrastructure as production.
+Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining parity tests and deployment validation. The operator has deployed the gateway and identity service; an actual ChatGPT connector call succeeded. No device agent has been connected. A separate limited fixture probe is available for acceptance testing; it is not the full desktop engine. Do not treat simulated CI infrastructure as production.
