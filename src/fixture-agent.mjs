@@ -1,0 +1,57 @@
+// Standalone, read-only deployment probe. No upstream document or shell engine.
+import { readFile, lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { WebSocket } from 'ws';
+import { DEVICE_ID, MAX_FRAME, secret, secureUrl, parseFrame } from './security.mjs';
+
+export const tools = [
+  {name:'probe_status',description:'Return the isolated ZeroPoint deployment probe status (not host-wide access).',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
+  {name:'read_fixture',description:'Read the single owner-provided text fixture inside the probe container.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}}
+];
+const result=text=>({content:[{type:'text',text}]});
+const failure=text=>({...result(text),isError:true});
+export async function execute(name,args,root='/fixture'){
+  if(!args || typeof args!=='object' || Array.isArray(args) || Object.keys(args).length) return failure('No arguments accepted');
+  if(name==='probe_status') return result('ZeroPoint isolated read-only probe online');
+  if(name!=='read_fixture') return failure('Unknown probe tool');
+  try {
+    const file=join(root,'hello.txt');
+    const info=await lstat(file);
+    if(!info.isFile() || info.isSymbolicLink() || info.size>16384) return failure('Invalid fixture');
+    const data=await readFile(file);
+    if(data.length>16384) return failure('Fixture too large');
+    return result(data.toString('utf8'));
+  } catch {return failure('Fixture unavailable');}
+}
+export function run(env=process.env){
+  const id=env.ZP_DEVICE_ID;
+  if(!DEVICE_ID.test(id||'')) throw Error('Invalid device ID');
+  const token=secret(env.ZP_DEVICE_TOKEN,'Device token');
+  const endpoint=secureUrl(env.ZP_GATEWAY,'wss:');
+  if(endpoint.pathname!=='/device') throw Error('Expected /device');
+  let socket,timer,stopped=false,delay=1000,active=0;
+  function connect(){
+    if(stopped)return;
+    const ws=new WebSocket(endpoint,{headers:{Authorization:'Bearer '+token,'X-ZeroPoint-Device':id},maxPayload:MAX_FRAME,handshakeTimeout:10000,perMessageDeflate:false});
+    socket=ws;
+    ws.on('open',()=>{delay=1000;ws.send(JSON.stringify({type:'hello',tools}));console.log('ZeroPoint isolated probe connected');});
+    ws.on('message',async raw=>{
+      let f;
+      try{f=parseFrame(raw);}catch{ws.close(1008,'Bad frame');return;}
+      if(f.type!=='call'||typeof f.id!=='string'){ws.close(1008,'Bad request');return;}
+      if(active>=4){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'result',id:f.id,result:failure('Probe busy')}));return;}
+      active++;
+      try {
+        const r=await execute(f.name,f.args);
+        if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'result',id:f.id,result:r}));
+      }finally{active--;}
+    });
+    ws.on('error',()=>ws.terminate());
+    ws.on('close',()=>{if(!stopped){console.log('Probe disconnected; reconnecting');timer=setTimeout(connect,delay);delay=Math.min(delay*2,30000);}});
+  }
+  function stop(){stopped=true;clearTimeout(timer);socket?.terminate();}
+  process.once('SIGINT',stop);process.once('SIGTERM',stop);
+  connect();
+}
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href)run();
