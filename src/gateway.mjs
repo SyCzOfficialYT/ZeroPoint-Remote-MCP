@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -24,6 +25,11 @@ if (issuer) {
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
 const scope = 'zeropoint:access';
 const live = new Map();
+const lastSeen = new Map();
+const startedAt = Date.now();
+const stats = {calls:0,results:0,errors:0};
+const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
+function deviceStatus(){return [...devices.keys()].map(id=>({id,online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
 const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
 const reply = (res, code, body) => { res.writeHead(code, {'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(body)); };
 const errorResult = text => ({isError:true,content:[{type:'text',text}]});
@@ -37,7 +43,7 @@ async function authorize(req) {
   } catch { return null; }
 }
 function disconnect(id, device) {
-  if (live.get(id) === device) live.delete(id);
+  if (live.get(id) === device) {live.delete(id);lastSeen.set(id,new Date().toISOString());}
   for (const [key, p] of device.pending) { clearTimeout(p.timer); p.resolve(errorResult('Device disconnected; outcome may be unknown. Do not retry mutations blindly.')); device.pending.delete(key); }
 }
 function invoke(id, name, args, actor) {
@@ -50,6 +56,7 @@ function invoke(id, name, args, actor) {
       d.pending.delete(key); resolve(errorResult('Request timed out; execution may still be running. Inspect before retrying.'));
     }, 90000);
     d.pending.set(key, {resolve,timer});
+    stats.calls++;
     log('tool_call',{actor,device:id,tool:name,request:key});
     try {
       const frame = JSON.stringify({type:'call',id:key,name,args});
@@ -61,13 +68,13 @@ function invoke(id, name, args, actor) {
   });
 }
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.1.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.2.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
   ]}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-    if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify([...devices.keys()].map(id=>({id,online:live.has(id),tools:live.get(id)?.tools.size||0})))}]};
+    if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify(deviceStatus())}]};
     const split = params.name.indexOf('__');
     if (split < 1) return errorResult('Unknown tool');
     return await invoke(params.name.slice(0,split),params.name.slice(split+2),params.arguments||{},actor);
@@ -80,11 +87,18 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && path === '/health') return reply(res,200,{status:'ok'});
     if (req.method === 'GET' && issuer && (path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource'))
       return reply(res,200,{resource,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']});
-    if (path !== '/mcp') return reply(res,404,{error:'not_found'});
+    if(req.method==='GET' && path==='/'){
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
+    }
+    if (path !== '/mcp' && path !== '/api/status') return reply(res,404,{error:'not_found'});
     // No browser cross-origin access; non-browser MCP clients need no Origin.
     if (req.headers.origin && req.headers.origin !== publicUrl) return reply(res,403,{error:'invalid_origin'});
     const actor = await authorize(req);
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
+    if(path==='/api/status'){
+      if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
+      return reply(res,200,{version:'0.2.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null});
+    }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
     for await (const chunk of req) { bytes+=chunk.length; if(bytes>MAX_FRAME) {reply(res,413,{error:'too_large'});return;} chunks.push(chunk); }
@@ -115,11 +129,12 @@ server.on('upgrade',(req,socket,head)=>{
         if(f.type==='hello'&&!d.ready) {
           d.tools=cleanTools(f.tools);d.ready=true;clearTimeout(handshake);
           const old=live.get(id);if(old){disconnect(id,old);old.ws.close(1000,'Replaced by new connection');}
-          live.set(id,d);log('device_online',{device:id,tools:d.tools.size});
+          live.set(id,d);lastSeen.set(id,new Date().toISOString());log('device_online',{device:id,tools:d.tools.size});
         } else if(f.type==='result'&&d.ready) {
           const p=d.pending.get(f.id);if(!p)return;
           d.pending.delete(f.id);clearTimeout(p.timer);
           p.resolve(f.result && Array.isArray(f.result.content) ? f.result : errorResult('Invalid device response'));
+          stats.results++;if(f.result?.isError)stats.errors++;lastSeen.set(id,new Date().toISOString());
           log('tool_result',{device:id,request:f.id,error:!!f.result?.isError});
         } else ws.close(1008,'Invalid message');
       } catch {ws.close(1008,'Invalid frame');}
