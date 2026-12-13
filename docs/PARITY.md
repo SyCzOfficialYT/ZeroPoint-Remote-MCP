@@ -13,8 +13,8 @@ Local engine: @wonderwhy-er/desktop-commander 0.3.6 (MIT). No vendor remote serv
 | File metadata | get_file_info | Extended fixture CI |
 | Search files / contents | start_search, get_more_search_results, stop_search, list_searches | Discovery; functional search not verified |
 | Terminal | start_process | Fixed benign CI command |
-| Interactive terminal | interact_with_process, read_process_output | Discovery; live session test pending |
-| Process management | list_sessions, list_processes, force_terminate, kill_process | Listing CI; termination pending |
+| Interactive terminal | interact_with_process, read_process_output | Bounded stdin/output fixture CI added; pending |
+| Process management | list_sessions, list_processes, force_terminate, kill_process | Listing CI passed; session cleanup tested as part of stdin fixture (pending) |
 | PDF | read_file, write_pdf | Not verified |
 | Excel / Word | read_file, write_file, edit_block | Not verified |
 | Paired devices | list_paired_devices, dashboard | Mock relay and enrollment CI |
@@ -27,4 +27,4 @@ Local engine: @wonderwhy-er/desktop-commander 0.3.6 (MIT). No vendor remote serv
 
 The relay does not bypass local engine review, configuration or OS permissions. Tool discovery is dynamic, not a promise that every upstream capability is supported on every device. MCP UI resources and prompts are not forwarded, only tools. Tool names differ from the vendor remote service. Native dependencies, platform behavior and real client connection require separate testing. The CI fixture test executes only an explicitly defined benign command and uses a disposable temporary directory.
 
-Full equivalence cannot be claimed until all relevant cases pass, including the new WSS agent test (CI pending), interactive sessions, document formats and OAuth client authorization.
+Full equivalence cannot be claimed until all relevant cases pass, including the extended HTTPS and interactive tests (CI pending), document formats and OAuth client authorization. The earlier real-agent WSS read/reconnect test passed in CI run 49152552901.
