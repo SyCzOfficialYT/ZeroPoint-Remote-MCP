@@ -1,0 +1,21 @@
+import { createInterface } from 'node:readline/promises';
+import { stdin, stdout } from 'node:process';
+import { writeFileSync, existsSync } from 'node:fs';
+import { DEVICE_ID, secureUrl, allowedTools } from '../src/security.mjs';
+const [raw,id,tools='read_file,list_directory,get_file_info']=process.argv.slice(2);
+if(!DEVICE_ID.test(id||''))throw Error('Usage: node scripts/pair.mjs https://gateway.example.com DEVICE_ID [tools]');
+const url=secureUrl(raw,'https:');
+if(url.pathname!=='/')throw Error('Gateway origin only');
+allowedTools(tools);
+const file='.env.agent.'+id;
+if(existsSync(file))throw Error('Agent config already exists');
+const rl=createInterface({input:stdin,output:stdout});
+let code;
+try{code=(await rl.question('Enter the one-time pairing code from your owner dashboard: ')).trim();}finally{rl.close();}
+if(!/^[a-f0-9]{64}$/.test(code))throw Error('Invalid pairing code');
+const response=await fetch(url.origin+'/api/enrollment/redeem',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,code}),redirect:'error',signal:AbortSignal.timeout(15000)});
+if(!response.ok)throw Error('Pairing rejected: HTTP '+response.status);
+const data=await response.json();
+if(data.id!==id||!/^[a-f0-9]{64}$/.test(data.token))throw Error('Invalid gateway response');
+writeFileSync(file,['ZP_DEVICE_ID='+id,'ZP_DEVICE_TOKEN='+data.token,'ZP_GATEWAY=wss://'+url.host+'/device','ZP_ALLOWED_TOOLS='+tools].join('\n')+'\n',{mode:0o600,flag:'wx'});
+console.log('Paired. Review the local tool allowlist, then start the foreground agent. Protect '+file+' with owner-only permissions.');
