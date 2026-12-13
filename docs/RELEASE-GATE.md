@@ -21,6 +21,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [ ] Set reviewed identity/database images, private credentials and owner MFA.
 - [ ] Enroll each intended device explicitly and verify local allowlists and actual OS permissions.
 - [x] Operator-reported local Docker build, healthy gateway, unauthenticated status HTTP 401 and administrator status HTTP 200 on CachyOS (2026-12-13, revision 1a153ff). Local-only smoke test; no public TLS, OAuth or device execution claimed.
+- [x] Operator-reported CachyOS managed enrollment acceptance: admin authorization, pairing, redemption, replay denial, persistence after gateway restart and revocation all passed (2026-12-13). No real agent was enrolled.
 - [ ] Run public HTTPS gateway preflight, then verify harmless read operations through the enrolled device.
 - [ ] Verify actual ChatGPT custom connector eligibility, discovery, OAuth callback, consent and tool calls on the intended account.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
