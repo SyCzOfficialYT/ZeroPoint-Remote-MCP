@@ -22,10 +22,10 @@ async function stop(child){
   if(child.exitCode!==null||child.signalCode!==null)return;
   const exited=once(child,'exit');child.kill();await Promise.race([exited,sleep(5000)]);if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}
 }
-test('real agent over trusted WSS, local file read, allowlist and reconnect', {skip:process.platform!=='linux',timeout:90000},async t=>{
+test('real agent over trusted WSS and HTTPS, local file read, allowlist and reconnect', {skip:process.platform!=='linux',timeout:90000},async t=>{
   const dir=mkdtempSync(join(tmpdir(),'zp-wss-'));
-  const children=[],sockets=new Set();let proxy,client;
-  t.after(async()=>{if(client)await client.close();for(const child of children.reverse())await stop(child);for(const socket of sockets)socket.destroy();if(proxy)await new Promise(r=>proxy.close(r));rmSync(dir,{recursive:true,force:true});});
+  const children=[],sockets=new Set();let proxy,client,oldCAs;
+  t.after(async()=>{if(client)await client.close();if(oldCAs)tls.setDefaultCACertificates(oldCAs);for(const child of children.reverse())await stop(child);for(const socket of sockets)socket.destroy();if(proxy)await new Promise(r=>proxy.close(r));rmSync(dir,{recursive:true,force:true});});
   const key=join(dir,'key.pem'),cert=join(dir,'cert.pem');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'ignore'});
   const reserved=net.createServer();const port=await listen(reserved);await new Promise(r=>reserved.close(r));
@@ -39,8 +39,15 @@ test('real agent over trusted WSS, local file read, allowlist and reconnect', {s
   const tlsPort=await listen(proxy);
   const gateway=run('src/gateway.mjs',{ZP_PUBLIC_URL:'https://127.0.0.1:'+tlsPort,ZP_BIND:'127.0.0.1',ZP_PORT:String(port),ZP_DEVICES:JSON.stringify({ci:device}),ZP_CLIENT_TOKEN:owner,ZP_ADMIN_TOKEN:'',ZP_ENROLLMENT_FILE:'',ZP_OAUTH_ISSUER:''});
   children.push(gateway.child);
-  const base='http://127.0.0.1:'+port;
-  await until(async()=> (await fetch(base+'/health')).ok,'gateway startup');
+  const localBase='http://127.0.0.1:'+port;
+  await until(async()=> (await fetch(localBase+'/health')).ok,'gateway startup');
+  const base='https://127.0.0.1:'+tlsPort;
+  // Never disable TLS verification. The self-signed fixture must fail until explicitly trusted.
+  assert.equal(typeof tls.setDefaultCACertificates,'function','TLS client test requires Node 24 (CI)');
+  await assert.rejects(fetch(base+'/health'),e=>['DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN'].includes(e.cause?.code));
+  oldCAs=tls.getCACertificates('default');
+  tls.setDefaultCACertificates([...oldCAs,readFileSync(cert,'utf8')]);
+  assert.ok((await fetch(base+'/health')).ok);
   const status=async()=>await (await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+owner}})).json();
   const agent=run('src/agent.mjs',{ZP_DEVICE_ID:'ci',ZP_DEVICE_TOKEN:device,ZP_GATEWAY:'wss://127.0.0.1:'+tlsPort+'/device',ZP_ALLOWED_TOOLS:'read_file,list_directory',NODE_EXTRA_CA_CERTS:cert});
   children.push(agent.child);
