@@ -1,0 +1,9 @@
+{
+  "role": "viewer",
+  "diagnostics": false,
+  "desktop": false,
+  "gpu": false,
+  "profiles": [],
+  "containers": [],
+  "units": []
+}
