@@ -1,6 +1,6 @@
 {
   "name": "zeropoint-remote-mcp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,7 @@
     "gateway": "node src/gateway.mjs",
     "agent": "node src/agent.mjs",
     "test": "node --test",
-    "check": "node --check src/gateway.mjs && node --check src/agent.mjs && node --check src/security.mjs && node --check scripts/enroll.mjs && node --check src/enrollment.mjs && node --check scripts/pair.mjs"
+    "check": "node --check src/gateway.mjs && node --check src/agent.mjs && node --check src/security.mjs && node --check scripts/enroll.mjs && node --check src/enrollment.mjs && node --check scripts/pair.mjs && node --check src/oauth.mjs && node --check scripts/identity-config.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
