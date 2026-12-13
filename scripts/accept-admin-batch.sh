@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# One-shot P062-P072 acceptance; no deployment, pairing, credentials, or live host mounts.
+set -euo pipefail
+umask 077
+root=$(git rev-parse --show-toplevel)
+rev=${1:-$(git rev-parse HEAD)}
+[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+[[ "$(git -C "$root" rev-parse --verify "$rev^{commit}")" == "$rev" ]]
+work=$(mktemp -d)
+tag="zeropoint-admin-acceptance:${rev:0:12}-$$"
+built=0
+cleanup() {
+  if [[ "$built" == 1 ]]; then docker image rm "$tag" >/dev/null 2>&1 || true; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+mkdir "$work/source"
+git -C "$root" archive "$rev" | tar -xf - -C "$work/source"
+echo "=== P070: trusted release staging, selection, integrity and rollback ==="
+node --input-type=module - "$root" "$rev" "$work" <<'JS'
+import assert from 'node:assert/strict';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {appendFile,readFile} from 'node:fs/promises';
+const [repo,rev,work]=process.argv.slice(2);
+const {stageAdmin,verifyAdmin,selectAdmin}=await import(pathToFileURL(join(work,'source/scripts/stage-admin.mjs')));
+const a=join(work,'release-a'),b=join(work,'release-b'),pointer=join(work,'selected.json');
+await stageAdmin(rev,a,repo);
+await stageAdmin(rev,b,repo);
+await selectAdmin(rev,a,pointer,repo);
+await selectAdmin(rev,b,pointer,repo);
+await selectAdmin(rev,a,pointer,repo);
+assert.equal(JSON.parse(await readFile(pointer,'utf8')).directory,a);
+await appendFile(join(b,'src/admin-engine.mjs'),'\n// tamper fixture');
+await assert.rejects(verifyAdmin(rev,b,repo));
+await assert.rejects(selectAdmin(rev,b,pointer,repo));
+assert.equal(JSON.parse(await readFile(pointer,'utf8')).directory,a);
+await assert.rejects(stageAdmin(rev,a,repo));
+console.log('[PASS] P070 trusted staging, selection, rollback and tamper rejection');
+JS
+echo "=== Native admin and isolated X11 acceptance ==="
+docker build -f "$work/source/Dockerfile.admin-test" -t "$tag" "$work/source"
+built=1
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges:true --memory 768m --pids-limit 128 \
+  --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+  "$tag"
+echo "[PASS] P062-P072 integrated candidate acceptance"
+echo "[INFO] Real Docker/systemd targets and Eve service were not touched. Host deployment remains separate."
