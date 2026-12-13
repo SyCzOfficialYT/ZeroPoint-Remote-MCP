@@ -43,7 +43,10 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
-- [ ] Verify persistence, backups, rollback, patching, and production logging.
+- [x] Operator-reported P060 local recovery test and private infrastructure snapshot completed; Linux, Windows, Docker and identity CI passed in run 49174466471 (legacy dependency audit failed).
+- [x] Operator-reported dedicated NAS tunnel account effective SSH configuration: public key authentication, MaxSessions 0, local forwarding restricted to loopback gateway and identity ports, remote forwarding disabled. Host key fingerprint and supervisor script checksum verified.
+- [x] Operator-reported P060 controlled test tunnel interruption: supervisor restarted SSH after a two-second retry delay; both alternate loopback forwards restored gateway health and identity HTTP 200. Existing production tunnels retained.
+- [ ] Verify DSM boot task, production reverse proxy migration, upgraded native agents, isolated backup restore, patching and production logging.
 - [ ] Confirm remaining usage limits of the chosen AI client/hosting infrastructure. ZeroPoint itself has no monthly call quota.
 
 ## Evidence
