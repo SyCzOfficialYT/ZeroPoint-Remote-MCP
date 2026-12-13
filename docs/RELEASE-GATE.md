@@ -11,7 +11,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [ ] Latest candidate: Windows and Linux including XLSX and DOCX round trips, PDF text extraction and filename/content search pagination.
 - [ ] Latest candidate: real Keycloak/PostgreSQL authorization code, explicit consent, PKCE exchange and JWT-authenticated MCP test.
 - [ ] PDF creation/modification and additional native document parity tests.
-- [ ] Reproducible dependency lock and review of npm/container dependency advisories.
+- [x] Root and minimal gateway dependency lockfiles generated and SHA-256 checked (run 49153668028).
+- [ ] Latest locked dependency audit and review of npm/container advisories.
 - [ ] Review remaining compatibility gaps listed in PARITY.md.
 
 ## Deployment gates (must be verified outside GitHub CI)
