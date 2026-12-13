@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm test
       - name: Validate Bash launcher
@@ -65,5 +65,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/ci-keycloak.mjs
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Audit locked dependencies
+        shell: bash
+        run: |
+          set +e
+          npm audit --omit=dev --audit-level=high
+          root_result=$?
+          npm --prefix gateway audit --omit=dev --audit-level=high
+          gateway_result=$?
+          if ((root_result != 0 || gateway_result != 0)); then
+            echo "Dependency audit failed; release gate remains closed."
+            exit 1
+          fi
