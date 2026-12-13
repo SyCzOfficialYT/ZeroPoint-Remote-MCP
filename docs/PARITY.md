@@ -22,9 +22,9 @@ Local engine: @wonderwhy-er/desktop-commander 0.3.6 (MIT). No vendor remote serv
 | Ping device | ping_device, WebSocket heartbeat | Mock relay CI; no OS command executed |
 | Shutdown agent | Stop agent locally | Remote shutdown tool absent |
 | Configuration | Upstream get_config, set_config_value (if explicitly enabled) | Not verified |
-| Usage statistics | Owner dashboard, upstream local stats | In-memory gateway metrics only |
+| Usage statistics | Owner dashboard, upstream local stats | Optional persistent aggregate metrics; CI pending |
 | Account / prompt library / feedback | No exact equivalent | Gap |
 
 The relay does not bypass local engine review, configuration or OS permissions. Tool discovery is dynamic, not a promise that every upstream capability is supported on every device. MCP UI resources and prompts are not forwarded, only tools. Tool names differ from the vendor remote service. Native dependencies, platform behavior and real client connection require separate testing. The CI fixture test executes only an explicitly defined benign command and uses a disposable temporary directory.
 
-Full equivalence cannot be claimed until all relevant cases pass, including actual WSS agent connection, interactive sessions, document formats and OAuth client authorization.
+Full equivalence cannot be claimed until all relevant cases pass, including the new WSS agent test (CI pending), interactive sessions, document formats and OAuth client authorization.
