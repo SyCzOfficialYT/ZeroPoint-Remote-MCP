@@ -7,6 +7,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Prior v0.8.0 Windows, Linux and Docker CI passed (run 49152874686).
 - [x] Prior real-agent read-only WSS/HTTPS, reconnect, TLS rejection, managed pairing and revocation tests passed.
 - [x] Prior local file lifecycle and interactive stdin/output fixtures passed.
+- [x] Filename/content search pagination passed on Windows and Linux in run 49153088274; document initialization race failed the overall run and was addressed.
 - [ ] Latest candidate: Windows and Linux including XLSX and DOCX round trips, PDF text extraction and filename/content search pagination.
 - [ ] Latest candidate: real Keycloak/PostgreSQL authorization code, explicit consent, PKCE exchange and JWT-authenticated MCP test.
 - [ ] PDF creation/modification and additional native document parity tests.
