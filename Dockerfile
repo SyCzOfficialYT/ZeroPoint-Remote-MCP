@@ -5,6 +5,7 @@ COPY package.json ./
 RUN npm pkg delete 'dependencies.@wonderwhy-er/desktop-commander' && npm install --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node web/ ./web/
+RUN mkdir -p /app/state && chown node:node /app/state
 USER node
 ENV NODE_ENV=production ZP_BIND=0.0.0.0 ZP_PORT=8787
 EXPOSE 8787
