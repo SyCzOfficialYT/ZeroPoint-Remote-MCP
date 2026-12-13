@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick && rm -rf /var/lib/apt/lists/*
-COPY gateway/package.json gateway/package-lock.json ./
+COPY --chown=node:node gateway/package.json gateway/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node scripts/eve-adapter.mjs scripts/admin-client.mjs scripts/live-view.mjs ./scripts/
