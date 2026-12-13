@@ -3,7 +3,8 @@ import { Enrollment } from './enrollment.mjs';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet } from 'jose';
+import { verifyOwnerToken } from './oauth.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -44,10 +45,7 @@ async function authorize(req) {
   const token = bearer(req.headers.authorization);
   if (staticToken && equalSecret(token, staticToken)) return 'local-owner';
   if (!jwks || !token) return null;
-  try {
-    const {payload} = await jwtVerify(token, jwks, {issuer,audience,algorithms:['RS256','ES256'],requiredClaims:['exp','sub']});
-    return payload.sub === ownerSubject && typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope) ? payload.sub : null;
-  } catch { return null; }
+  return verifyOwnerToken(token,jwks,{issuer,audience,ownerSubject,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
 }
 function disconnect(id, device) {
   if (live.get(id) === device) {live.delete(id);lastSeen.set(id,new Date().toISOString());}
@@ -76,7 +74,7 @@ function invoke(id, name, args, actor) {
 }
 async function smallJson(req){let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error('Request too large');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.4.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.5.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
@@ -132,7 +130,7 @@ const server = http.createServer(async (req,res) => {
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.4.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.5.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
