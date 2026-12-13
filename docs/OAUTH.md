@@ -12,7 +12,7 @@ Generate the realm import from the repository root:
 
     node scripts/identity-config.mjs https://mcp.example.com/mcp chatgpt https://CLIENT-EXACT-CALLBACK.example/callback confidential
 
-Replace the example callback with the exact URI supplied by the OAuth client. Choose public instead of confidential only if the client requires a public PKCE client. The generated import contains no users or passwords; it is ignored by Git. It disables self-registration, implicit and password grants, requires S256 PKCE and consent, and adds a resource audience to access tokens only. Imports apply on initial realm creation; edit an existing realm through the admin console, not by deleting the database.
+Replace the example callback with the exact URI supplied by the OAuth client. Choose public instead of confidential only if the client requires a public PKCE client. The generated import contains no users or passwords; it is ignored by Git. It disables self-registration, implicit and password grants, requires S256 PKCE and consent, and adds a resource audience to access tokens only. The built-in Keycloak basic client scope is required for the stable subject claim (sub). For existing realms, assign basic as a default client scope in the admin console and verify the subject; do not disable owner validation. The import directory must be readable by the container user; the generated realm contains no credentials. Imports apply on initial realm creation; edit an existing realm through the admin console, not by deleting the database.
 
 ## Start identity infrastructure
 
