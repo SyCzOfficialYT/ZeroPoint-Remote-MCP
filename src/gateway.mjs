@@ -35,6 +35,7 @@ const scope = 'zeropoint:access';
 const live = new Map();
 const lastSeen = new Map();
 const startedAt = Date.now();
+const statusOf=id=>{const d=live.get(id);return {id,online:!!d&&d.ws.readyState===WebSocket.OPEN,tools:d?.tools.size||0,lastSeen:lastSeen.get(id)||null};};
 const stats = {calls:0,results:0,errors:0};
 const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
 function deviceStatus(){return [...devices.keys(),...(enrollment?.devices.keys()||[])].map(id=>({id,managed:!!enrollment?.devices.has(id),online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
@@ -74,13 +75,19 @@ function invoke(id, name, args, actor) {
 }
 async function smallJson(req){let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error('Request too large');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.5.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.6.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+    {name:'ping_device',description:'Check the current relay connection for an enrolled device; does not execute a command.',inputSchema:{type:'object',properties:{device_id:{type:'string'}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
   ]}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify(deviceStatus())}]};
+    if(params.name==='ping_device'){
+      const id=params.arguments?.device_id;
+      if(typeof id!=='string'||!registered(id))return errorResult('Unknown enrolled device');
+      return {content:[{type:'text',text:JSON.stringify(statusOf(id))}]};
+    }
     const split = params.name.indexOf('__');
     if (split < 1) return errorResult('Unknown tool');
     return await invoke(params.name.slice(0,split),params.name.slice(split+2),params.arguments||{},actor);
@@ -130,7 +137,7 @@ const server = http.createServer(async (req,res) => {
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.5.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.6.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
@@ -156,7 +163,7 @@ server.on('upgrade',(req,socket,head)=>{
     const authenticatedToken=bearer(req.headers.authorization);
     const d={ws,tools:new Map(),pending:new Map(),alive:true,ready:false};
     const handshake=setTimeout(()=>ws.close(1008,'Catalog required'),10000);
-    ws.on('pong',()=>{d.alive=true;});
+    ws.on('pong',()=>{d.alive=true;if(live.get(id)===d)lastSeen.set(id,new Date().toISOString());});
     ws.on('message',raw=>{
       try {
         const f=parseFrame(raw);
