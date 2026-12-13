@@ -16,7 +16,11 @@ if (staticToken && [...devices.values()].includes(staticToken)) throw new Error(
 const issuer = env.ZP_OAUTH_ISSUER;
 const audience = env.ZP_OAUTH_AUDIENCE || resource;
 const jwks = issuer ? createRemoteJWKSet(secureUrl(env.ZP_OAUTH_JWKS, 'https:')) : null;
-if (issuer) secureUrl(issuer, 'https:');
+const ownerSubject = env.ZP_OAUTH_OWNER_SUB;
+if (issuer) {
+  secureUrl(issuer, 'https:');
+  if (!ownerSubject) throw new Error('ZP_OAUTH_OWNER_SUB must identify the authorized owner');
+}
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
 const scope = 'zeropoint:access';
 const live = new Map();
@@ -29,7 +33,7 @@ async function authorize(req) {
   if (!jwks || !token) return null;
   try {
     const {payload} = await jwtVerify(token, jwks, {issuer,audience,algorithms:['RS256','ES256'],requiredClaims:['exp','sub']});
-    return typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope) ? payload.sub : null;
+    return payload.sub === ownerSubject && typeof payload.scope === 'string' && payload.scope.split(' ').includes(scope) ? payload.sub : null;
   } catch { return null; }
 }
 function disconnect(id, device) {
@@ -95,7 +99,7 @@ const server = http.createServer(async (req,res) => {
 });
 const wss = new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false});
 server.on('upgrade',(req,socket,head)=>{
-  const path = new URL(req.url,'http://localhost').pathname;
+  let path; try { path = new URL(req.url,'http://localhost').pathname; } catch { socket.destroy(); return; }
   const id = req.headers['x-zeropoint-device'];
   if(path !== '/device' || typeof id !== 'string' || !DEVICE_ID.test(id) ||
      !devices.has(id) || !equalSecret(bearer(req.headers.authorization),devices.get(id))) {
