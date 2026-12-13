@@ -1,0 +1,49 @@
+name: Dependency lock report
+on:
+  push:
+    paths:
+      - package.json
+      - gateway/package.json
+      - .github/workflows/lockfiles.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix gateway install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Export public dependency metadata for review
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          for (const [label,path] of [['root','package-lock.json'],['gateway','gateway/package-lock.json']]) {
+            const bytes=readFileSync(path);
+            const json=JSON.parse(bytes.toString('utf8'));
+            for(const p of Object.values(json.packages||{})) {
+              if(p.resolved) {
+                const url=new URL(p.resolved);
+                if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.hostname!=='registry.npmjs.org')throw Error('Non-public dependency URL; review locally');
+              }
+            }
+            const encoded=bytes.toString('base64');
+            const chunks=encoded.match(/.{1,4096}/g);
+            for(let i=0;i<chunks.length;i++)console.log('ZP_LOCK:'+label+':'+i+':'+chunks[i]);
+            console.log('ZP_LOCK_END:'+label+':'+chunks.length+':'+createHash('sha256').update(bytes).digest('hex'));
+          }
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-lockfiles
+          path: |
+            package-lock.json
+            gateway/package-lock.json
+          retention-days: 7
