@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { Enrollment } from './enrollment.mjs';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -11,9 +12,15 @@ import { MAX_FRAME, DEVICE_ID, secret, equalSecret, bearer, secureUrl, deviceSec
 const env = process.env;
 const publicUrl = secureUrl(env.ZP_PUBLIC_URL, 'https:').origin;
 const resource = publicUrl + '/mcp';
-const devices = deviceSecrets(env.ZP_DEVICES);
+const devices = deviceSecrets(env.ZP_DEVICES, !!env.ZP_ENROLLMENT_FILE);
+const adminToken = env.ZP_ADMIN_TOKEN ? secret(env.ZP_ADMIN_TOKEN,'Admin token') : null;
+if (!!adminToken !== !!env.ZP_ENROLLMENT_FILE) throw Error('Configure both ZP_ADMIN_TOKEN and ZP_ENROLLMENT_FILE');
+if(adminToken && [...devices.values()].includes(adminToken))throw Error('Admin and device tokens must differ');
+const enrollment=adminToken ? new Enrollment(env.ZP_ENROLLMENT_FILE,devices) : null;
+const registered=id=>devices.has(id)||!!enrollment?.devices.has(id);
+const deviceAuth=(id,token)=>devices.has(id)?equalSecret(token,devices.get(id)):!!enrollment?.accepts(id,token);
 const staticToken = env.ZP_CLIENT_TOKEN ? secret(env.ZP_CLIENT_TOKEN, 'Client token') : null;
-if (staticToken && [...devices.values()].includes(staticToken)) throw new Error('Client and device tokens must differ');
+if (staticToken && ([...devices.values()].includes(staticToken)||equalSecret(staticToken,adminToken))) throw new Error('Client and device tokens must differ');
 const issuer = env.ZP_OAUTH_ISSUER;
 const audience = env.ZP_OAUTH_AUDIENCE || resource;
 const jwks = issuer ? createRemoteJWKSet(secureUrl(env.ZP_OAUTH_JWKS, 'https:')) : null;
@@ -29,7 +36,7 @@ const lastSeen = new Map();
 const startedAt = Date.now();
 const stats = {calls:0,results:0,errors:0};
 const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
-function deviceStatus(){return [...devices.keys()].map(id=>({id,online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
+function deviceStatus(){return [...devices.keys(),...(enrollment?.devices.keys()||[])].map(id=>({id,managed:!!enrollment?.devices.has(id),online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
 const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
 const reply = (res, code, body) => { res.writeHead(code, {'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(body)); };
 const errorResult = text => ({isError:true,content:[{type:'text',text}]});
@@ -67,8 +74,9 @@ function invoke(id, name, args, actor) {
     } catch { d.pending.delete(key); clearTimeout(timer); resolve(errorResult('Unable to send request')); }
   });
 }
+async function smallJson(req){let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error('Request too large');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.3.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.4.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
@@ -90,14 +98,41 @@ const server = http.createServer(async (req,res) => {
     if(req.method==='GET' && path==='/'){
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
     }
+    if(path.startsWith('/api/enrollment/')){
+      if(!enrollment)return reply(res,404,{error:'disabled'});
+      if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
+      if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
+      const isRedeem=path==='/api/enrollment/redeem';
+      if(!isRedeem&&!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
+      if(!body||typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+      if(isRedeem){
+        const result=enrollment.redeem(body.id,body.code);
+        if(!result)return reply(res,403,{error:'invalid_or_expired_code'});
+        log('device_enrolled',{device:body.id});
+        return reply(res,200,result);
+      }
+      if(path==='/api/enrollment/issue'){
+        try{return reply(res,200,enrollment.issue(body.id));}catch{return reply(res,409,{error:'device_unavailable'});}
+      }
+      if(path==='/api/enrollment/revoke'){
+        const removed=enrollment.revoke(body.id);
+        const d=live.get(body.id);
+        if(removed&&d){disconnect(body.id,d);d.ws.terminate();}
+        if(removed)log('device_revoked',{device:body.id});
+        return reply(res,200,{removed});
+      }
+      return reply(res,404,{error:'not_found'});
+    }
     if (path !== '/mcp' && path !== '/api/status') return reply(res,404,{error:'not_found'});
     // No browser cross-origin access; non-browser MCP clients need no Origin.
     if (req.headers.origin && req.headers.origin !== publicUrl) return reply(res,403,{error:'invalid_origin'});
-    const actor = await authorize(req);
+    const isAdmin=!!adminToken&&equalSecret(bearer(req.headers.authorization),adminToken);
+    const actor = path==='/api/status'&&isAdmin?'owner-admin':await authorize(req);
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.3.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null});
+      return reply(res,200,{version:'0.4.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
@@ -116,10 +151,11 @@ server.on('upgrade',(req,socket,head)=>{
   let path; try { path = new URL(req.url,'http://localhost').pathname; } catch { socket.destroy(); return; }
   const id = req.headers['x-zeropoint-device'];
   if(path !== '/device' || typeof id !== 'string' || !DEVICE_ID.test(id) ||
-     !devices.has(id) || !equalSecret(bearer(req.headers.authorization),devices.get(id))) {
+     !registered(id) || !deviceAuth(id,bearer(req.headers.authorization))) {
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');return;
   }
   wss.handleUpgrade(req,socket,head,ws=>{
+    const authenticatedToken=bearer(req.headers.authorization);
     const d={ws,tools:new Map(),pending:new Map(),alive:true,ready:false};
     const handshake=setTimeout(()=>ws.close(1008,'Catalog required'),10000);
     ws.on('pong',()=>{d.alive=true;});
@@ -127,6 +163,7 @@ server.on('upgrade',(req,socket,head)=>{
       try {
         const f=parseFrame(raw);
         if(f.type==='hello'&&!d.ready) {
+          if(!deviceAuth(id,authenticatedToken)){ws.terminate();return;}
           d.tools=cleanTools(f.tools);d.ready=true;clearTimeout(handshake);
           const old=live.get(id);if(old){disconnect(id,old);old.ws.close(1000,'Replaced by new connection');}
           live.set(id,d);lastSeen.set(id,new Date().toISOString());log('device_online',{device:id,tools:d.tools.size});
