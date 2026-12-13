@@ -53,6 +53,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator-reported Termux native bundle installation and launch; actual ChatGPT inventory and ping confirm android-portable online with eight advertised tools.
 - [x] Actual ChatGPT P061 Android end-to-end acceptance: all eight read-only portable tools succeeded on Android ARM64, Node v24.24.0, engine 0.5. Fixture listing, metadata, single/multiple reads, filename and content search verified; diagnostics disabled.
 - [ ] Actual Windows enrollment and smoke tests, Android background lifetime and broader capabilities remain open. No full host access or arbitrary shell.
+- [ ] P062–P072 integrated native administration candidate: run scripts/accept-admin-batch.sh at exact pinned commit; then separately verify actual approved host targets, live viewer, enrolled devices, optional viewer identities, update/rollback and real Eve integration. See ADMIN-BATCH.md. No production deployment claimed.
 - [ ] Confirm remaining usage limits of the chosen AI client/hosting infrastructure. ZeroPoint itself has no monthly call quota.
 
 ## Evidence
