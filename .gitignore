@@ -6,3 +6,6 @@ node_modules/
 coverage/
 
 .devices.local.json
+
+!.env.auth.example
+identity/local/
