@@ -18,7 +18,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 ## Deployment gates (must be verified outside GitHub CI)
 
 - [x] Operator-reported NAS-to-gateway SSH forwarding, local HTTPS reverse proxy with publicly trusted hostname certificate, DNS resolution of intended hostnames, health HTTP 200 and anonymous status HTTP 401 (2026-12-13). Test port only; no external reachability or OAuth asserted.
-- [ ] Configure final public HTTPS gateway and identity endpoints, verify external DNS/TLS and restricted administration.
+- [x] Operator-reported final HTTPS port 443 local NAS tests: gateway health, protected resource metadata, HTTP 401 with OAuth challenge, identity discovery and JWKS HTTP 200, registration/admin/master paths HTTP 403. Gateway container retrieved two signing keys (2026-12-13).
+- [ ] Verify external client reachability, actual OAuth authorization and token exchange; local address override tests do not establish public reachability.
 - [x] Operator-reported pinned-image Keycloak 26.6.4 and PostgreSQL 17.12 deployment: schema initialization, OIDC discovery and network SCRAM authentication verified. Local trust rules remain for hardening.
 - [x] Operator-reported local identity edge filter: ZeroPoint discovery HTTP 200, administration and master discovery HTTP 403 (2026-12-13). This is a local smoke test, not a complete proxy security assessment.
 - [x] Operator-reported NAS identity HTTPS test: ZeroPoint discovery HTTP 200, administration and master discovery HTTP 403. Test port only.
