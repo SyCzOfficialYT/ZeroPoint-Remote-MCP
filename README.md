@@ -2,7 +2,7 @@
 
 Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
 
-**Status: 0.5.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+**Status: 0.6.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
@@ -55,9 +55,13 @@ Open the gateway root URL in your browser. Enter the owner client bearer token (
 - Linux, Windows, macOS and Termux require separate integration tests; upstream support varies. Do not assume that native document or terminal functions work on every platform.
 - Use only for authorized systems. Keep TLS certificate verification enabled. Treat a full-access MCP credential as equivalent to a shell login. Prefer restricted OS accounts, upstream allowlists and private network access.
 
+## Compatibility
+
+See [the parity matrix](docs/PARITY.md) for verified tool families and outstanding gaps. The gateway exposes ping_device for read-only connectivity status; heartbeat responses update last-seen timestamps.
+
 ## Tests
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names and reads an isolated test fixture. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. OAuth, real-device reconnect and document parity must be tested separately.
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. OAuth, real-device reconnect and document parity must be tested separately.
 
 ## License
 
