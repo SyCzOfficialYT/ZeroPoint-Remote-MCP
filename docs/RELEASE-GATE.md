@@ -11,7 +11,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Windows and Linux including XLSX and DOCX round trips, PDF text extraction and filename/content search pagination passed in run 49154208266; latest revision must still pass.
 - [x] Keycloak/PostgreSQL login, consent, S256 PKCE exchange, code replay rejection and JWT-authenticated MCP requests passed in run 49155267381 after explicit subject mapping. Owner validation remains mandatory.
 - [x] Native workspace lifecycle, permission modes, revision checks and path rejection passed on Linux and Windows in run 49169978699. Docker and identity jobs passed; legacy engine audit remains blocked.
-- [ ] P059 separate native document image: PDF, DOCX and XLSX create/read candidate implemented; isolated container round trips and package review required. No arbitrary document modification, OCR, full-fidelity rendering or untrusted-input production approval asserted.
+- [x] P059 separate native document image: network-disabled PDF, DOCX and XLSX creation/read round trips and rejection tests passed in CI run 49173175035. Operator reported local container acceptance at revision 73553ae.
+- [ ] Review Debian/Python dependencies and separate parser network isolation before untrusted-document use. Existing document modification, OCR and full-fidelity rendering remain open.
 - [x] Root and minimal gateway dependency lockfiles generated and SHA-256 checked (run 49153668028).
 - [ ] BLOCKED: locked dependency audit run 49153917541 reports 0 gateway advisories but 10 upstream-engine advisories (4 high). See [SECURITY.md](../SECURITY.md). No automatic remediation is available; review/replace affected dependencies before release.
 - [ ] Review remaining compatibility gaps listed in PARITY.md.
@@ -38,6 +39,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Actual ChatGPT single-file read with updated text envelope succeeded, including exact fixture content, size and SHA-256 (2026-12-13).
 - [x] Actual ChatGPT device inventory and ping confirm isolated diagnostic process agent online with seven advertised tools (2026-12-13).
 - [x] Actual ChatGPT diagnostic process acceptance (2026-12-13): all seven process tools called successfully. Diagnostic and interactive echo exited with code 0; dedicated wait fixture terminated with SIGKILL and verified terminated state. Session list confirmed no running test processes. Arbitrary host command execution remains unavailable.
+- [ ] Enroll P059 document agent with an empty dedicated fixture directory and verify self-generated document creation and reads from ChatGPT.
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
