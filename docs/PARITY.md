@@ -19,7 +19,7 @@ Local engine: @wonderwhy-er/desktop-commander 0.3.6 (MIT). No vendor remote serv
 | Excel / Word | read_file, write_file, edit_block | Not verified |
 | Paired devices | list_paired_devices, dashboard | Mock relay and enrollment CI |
 | Revoke device | Dashboard admin action | Managed-device revocation CI |
-| Ping device | WebSocket heartbeat | Basic implementation; explicit tool absent |
+| Ping device | ping_device, WebSocket heartbeat | Mock relay CI; no OS command executed |
 | Shutdown agent | Stop agent locally | Remote shutdown tool absent |
 | Configuration | Upstream get_config, set_config_value (if explicitly enabled) | Not verified |
 | Usage statistics | Owner dashboard, upstream local stats | In-memory gateway metrics only |
