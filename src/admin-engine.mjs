@@ -1,10 +1,9 @@
 // P062–P072: locally configured administration backend. No shell evaluation.
 import {spawn} from 'node:child_process';
 import {cpus,totalmem,freemem,loadavg,uptime,platform,arch} from 'node:os';
-import {lstat,realpath,open,link,unlink,statfs,mkdtemp,rm} from 'node:fs/promises';
+import {lstat,realpath,open,link,unlink,statfs,readdir,readFile} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join,resolve,isAbsolute} from 'node:path';
-import {tmpdir} from 'node:os';
 import {createHash,randomBytes} from 'node:crypto';
 import {createPortableBackend} from './portable-agent.mjs';
 
@@ -114,7 +113,20 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],scope:'local account, dedicated workspace; no OS privilege granted'}));
   add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),async()=>await sample());
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
-  if(policy.gpu)add(descriptor('gpu_info','Query NVIDIA GPU telemetry when nvidia-smi is installed.'),()=>run('nvidia-smi',['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits']));
+  if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
+    const amd=[];let nvidia=null;
+    if(platform()==='linux'){
+      const cards=await readdir('/sys/class/drm').catch(()=>[]);
+      for(const card of cards.filter(x=>/^card[0-9]+$/.test(x)).slice(0,16)){
+        const dev='/sys/class/drm/'+card+'/device';
+        async function value(file){try{const v=(await readFile(join(dev,file),'utf8')).trim();return /^\d+$/.test(v)?Number(v):null}catch{return null}}
+        try{if((await readFile(join(dev,'vendor'),'utf8')).trim()!=='0x1002')continue}catch{continue}
+        amd.push({card,utilizationPercent:await value('gpu_busy_percent'),vramUsedBytes:await value('mem_info_vram_used'),vramTotalBytes:await value('mem_info_vram_total')});
+      }
+    }
+    try{const r=await run('nvidia-smi',['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits']);if(r.code===0)nvidia=r.stdout}catch{}
+    return {amd,nvidia,available:amd.length>0||nvidia!==null};
+  });
   if(operator&&policy.profiles.size){
     add(descriptor('command_profiles','List operator-configured fixed command profile IDs.'),()=>({profiles:[...policy.profiles.keys()]}));
     add(descriptor('run_profile','Execute a locally defined fixed executable and argument list. No remote command text.',{profile:name},['profile'],false),a=>{
@@ -130,6 +142,16 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const uploads=new Map();let buffered=0;
   function expire(){for(const [id,u] of uploads)if(Date.now()-u.touched>120000){buffered-=u.size;uploads.delete(id)}}
   if(operator){
+    add(descriptor('copy_file','Copy a verified bounded workspace file to a new name.',{filename:name,destination:name,expected_sha256:sha},['filename','destination','expected_sha256'],false),async a=>{
+      const b=await binaryRead(a.filename);check(digest(b)===a.expected_sha256,'Revision mismatch');return publish(a.destination,b);
+    });
+    add(descriptor('edit_text','Replace exactly one literal text occurrence using a verified file revision.',{path:str(512),find:str(65536),replacement:{type:'string',maxLength:65536},expected_sha256:sha},['path','find','replacement','expected_sha256'],false),async a=>{
+      const r=await base.execute('read_multiple_files',{paths:[a.path]});check(!r.isError,'Read failed');
+      const [x]=JSON.parse(r.content[0].text);check(x.sha256===a.expected_sha256,'Revision mismatch');
+      const pos=x.content.indexOf(a.find);check(pos>=0&&x.content.indexOf(a.find,pos+1)===-1,'Expected exactly one occurrence');
+      const out=await base.execute('replace_file',{path:a.path,content:x.content.slice(0,pos)+a.replacement+x.content.slice(pos+a.find.length),expected_sha256:a.expected_sha256});
+      check(!out.isError,out.content?.[0]?.text??'Replace failed');return JSON.parse(out.content[0].text);
+    });
     add(descriptor('upload_begin','Begin a create-only binary transfer to the dedicated workspace.',{filename:name,bytes:integer(0,MAX_BINARY),sha256:sha},['filename','bytes','sha256'],false),a=>{
       expire();safeName(a.filename);check(uploads.size<2&&buffered+a.bytes<=MAX_BINARY*2,'Transfer capacity reached');
       const id=randomBytes(16).toString('hex');uploads.set(id,{filename:a.filename,size:a.bytes,sha:a.sha256,buffer:Buffer.alloc(a.bytes),offset:0,touched:Date.now()});buffered+=a.bytes;return {id,chunkBytes:CHUNK};
@@ -157,13 +179,23 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   }
   if(policy.desktop&&operator&&platform()==='linux'){
     // Visible local X11 session only; no display discovery or permission escalation.
-    add(descriptor('desktop_capture','Capture the locally enabled X11 desktop to a new PNG in the workspace.',{filename:name},['filename'],false),async a=>{
-      check(a.filename.endsWith('.png'),'Use PNG filename');check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');
+    async function screenshot(){
+      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');
       const r=await run('import',['-window','root','-resize','1920x1080>','png:-'],{desktop:true,binary:true});
-      check(r.code===0&&Buffer.isBuffer(r.stdout)&&r.stdout.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return publish(a.filename,r.stdout);
+      check(r.code===0&&Buffer.isBuffer(r.stdout)&&r.stdout.length<=MAX_BINARY&&r.stdout.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return r.stdout;
+    }
+    add(descriptor('desktop_snapshot','View the locally enabled X11 session as an MCP PNG image.'),async()=>({content:[{type:'image',mimeType:'image/png',data:(await screenshot()).toString('base64')}]}));
+    add(descriptor('desktop_capture','Capture the locally enabled X11 desktop to a new PNG in the workspace.',{filename:name},['filename'],false),async a=>{
+      check(a.filename.endsWith('.png'),'Use PNG filename');return publish(a.filename,await screenshot());
     });
     add(descriptor('desktop_click','Click coordinates on the explicitly enabled local X11 session.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),a=>{
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true});
+    });
+    add(descriptor('desktop_move','Move pointer in the explicitly enabled X11 session.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),a=>{
+      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y)],{desktop:true});
+    });
+    add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled X11 session.',{text:str(1024)},['text'],false),a=>{
+      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true});
     });
     add(descriptor('desktop_key','Send one supported navigation key to the locally enabled X11 session.',{key:choice('Escape','Return','Tab','Up','Down','Left','Right','Home','End','Page_Up','Page_Down')},['key'],false),a=>{
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['key',a.key],{desktop:true});
@@ -174,7 +206,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   let queue=Promise.resolve();
   return {tools:[...baseTools,...catalog.values()],execute(n,a){
     // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);return ok(await handlers.get(n)(a))}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
+    const task=queue.then(async()=>{try{if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
   },close(){clearInterval(interval);uploads.clear();base.close()}};
 }
