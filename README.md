@@ -2,7 +2,7 @@
 
 Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
 
-**Status: 0.2.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+**Status: 0.3.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
@@ -11,6 +11,8 @@ AI client -> HTTPS /mcp -> ZeroPoint gateway -> authenticated outbound WSS /devi
 Each device has a unique ID and random token. Tools are discovered from the local engine and namespaced, e.g. h3x__read_file. Agent processes remain running across network reconnects. The agent runs visibly with the launching user's privileges and stops on Ctrl+C. Commands are never replayed automatically.
 
 ## Setup
+
+See [Deployment guide](docs/DEPLOYMENT.md) for Docker Compose, Windows, Linux, experimental Termux and ChatGPT OAuth prerequisites.
 
 Requires Node.js >=22.12, a trusted TLS reverse proxy, and a private network or appropriately secured public host. Run npm install on gateway and device after reviewing dependency integrity. Generate each secret separately using node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))". Never commit secrets.
 
@@ -45,7 +47,7 @@ Open the gateway root URL in your browser. Enter the owner client bearer token (
 
 ## Tests
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names. OAuth, real-device reconnect and document parity must be tested separately.
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names and reads an isolated test fixture. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. OAuth, real-device reconnect and document parity must be tested separately.
 
 ## License
 
