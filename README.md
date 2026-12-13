@@ -2,7 +2,7 @@
 
 Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
 
-**Status: 0.8.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+**Status: 0.9.0-rc.1 release candidate (not production-verified), not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
@@ -12,11 +12,11 @@ Each device has a unique ID and random token. Tools are discovered from the loca
 
 ## Setup
 
-See [Deployment guide](docs/DEPLOYMENT.md) for Docker Compose, Windows, Linux, experimental Termux and ChatGPT OAuth prerequisites.
+See [Deployment guide](docs/DEPLOYMENT.md) for Docker Compose, Windows, Linux, experimental Termux and ChatGPT OAuth prerequisites. The [release acceptance checklist](docs/RELEASE-GATE.md) separates CI validation from production validation.
 
 Requires Node.js >=22.12, a trusted TLS reverse proxy, and a private network or appropriately secured public host. Run npm install on gateway and device after reviewing dependency integrity. Generate each secret separately using node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))". Never commit secrets.
 
-Gateway: copy .env.example to .env, set public hostname and unique tokens, configure Caddy or another TLS reverse proxy using Caddyfile.example, then run node --env-file=.env src/gateway.mjs. Bind to loopback unless using a separately secured container network.
+Gateway: run node scripts/setup-gateway.mjs https://YOUR-HOST docker (or native) to generate a private .env with separate random tokens, managed enrollment and persistent counters; alternatively copy .env.example to .env and configure it manually. Review the settings, configure Caddy or another TLS reverse proxy using Caddyfile.example, then run node --env-file=.env src/gateway.mjs. Bind to loopback unless using a separately secured container network.
 
 Agent: create a separate private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_TOKEN, ZP_GATEWAY and ZP_ALLOWED_TOOLS (comma-separated actual upstream tool names). Start node --env-file=.env.agent src/agent.mjs. Read-only example: read_file,list_directory,get_file_info. Add other tools deliberately after review. Explicit wildcard opts into the complete local catalog, including tools capable of arbitrary code execution; only use it on a machine you own and intend to administer. Do not run as root or administrator.
 
@@ -24,7 +24,7 @@ Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Auth
 
 ## Self-hosted identity provider
 
-The optional [Keycloak and PostgreSQL stack](docs/OAUTH.md) provides an independently hosted OAuth authorization server. The realm generator configures an exact HTTPS callback, PKCE S256, user consent, audience mapping and short-lived access tokens. The gateway additionally supports binding access to a specific OAuth client and token type. The operator must select reviewed image versions and configure the owner and MFA. Live identity-provider and ChatGPT tests are still required.
+The optional [Keycloak and PostgreSQL stack](docs/OAUTH.md) provides an independently hosted OAuth authorization server. The realm generator configures an exact HTTPS callback, PKCE S256, user consent, audience mapping and short-lived access tokens. The gateway additionally supports binding access to a specific OAuth client and token type. The operator must select reviewed image versions and configure the owner and MFA. The RC includes a real identity-provider CI fixture; actual ChatGPT connection and operator deployment remain unverified.
 
 ## Local enrollment helper
 
@@ -65,7 +65,7 @@ See [the parity matrix](docs/PARITY.md) for verified tool families and outstandi
 
 ## Tests
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. A Linux CI test now starts the real agent with a temporary trusted TLS certificate, checks a read-only tool call over WSS, rejects writes outside the allowlist and tests reconnection. The extended Linux test also validates the MCP client over HTTPS, including rejection of an untrusted certificate before adding the temporary test CA. The isolated engine test exercises interactive stdin and process output using a bounded child process. These extensions await CI verification. OAuth provider deployment, real hardware and document parity still require separate testing. The HTTPS test requires Node 24 (the CI runtime).
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. A Linux CI test now starts the real agent with a temporary trusted TLS certificate, checks a read-only tool call over WSS, rejects writes outside the allowlist and tests reconnection. The extended Linux test also validates the MCP client over HTTPS, including rejection of an untrusted certificate before adding the temporary test CA. The isolated engine test exercises interactive stdin and process output using a bounded child process. The v0.8.0 pipeline passed on Windows/Linux/Docker (run 49152874686). New RC tests cover filename/content search, XLSX and DOCX round trips, PDF extraction and an isolated Keycloak/PostgreSQL PKCE authorization flow. Check the latest CI result; actual production deployment remains unverified. The HTTPS test requires Node 24 (the CI runtime).
 
 ## License
 
