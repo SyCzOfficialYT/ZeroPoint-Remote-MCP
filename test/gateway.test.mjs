@@ -46,6 +46,8 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   let tools;
   for(let i=0;i<20;i++){tools=(await client.listTools()).tools;if(tools.some(x=>x.name==='test__echo'))break;await sleep(100);}
   assert.ok(tools.some(x=>x.name==='test__echo'));
+  const ping=await client.callTool({name:'ping_device',arguments:{device_id:'test'}});assert.equal(JSON.parse(ping.content[0].text).online,true);
+  assert.equal((await client.callTool({name:'ping_device',arguments:{device_id:'unknown'}})).isError,true);
   const r=await client.callTool({name:'test__echo',arguments:{value:'verified'}});assert.equal(r.content[0].text,'verified');
   const snapshot=await status();assert.equal(snapshot.devices[0].online,true);assert.equal(snapshot.stats.calls,1);assert.equal(snapshot.monthlyQuota,null);
   const denied=await client.callTool({name:'test__not_allowed',arguments:{}});assert.equal(denied.isError,true);
