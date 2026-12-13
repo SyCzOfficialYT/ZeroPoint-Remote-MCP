@@ -27,9 +27,9 @@ function validate(p,v){
 }
 function worker(name,input){
   return new Promise((resolve,reject)=>{
-    const child=spawn('/usr/bin/python3',['-I','/app/src/document-worker.py',name],{shell:false,cwd:'/app',env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:'/tmp'},stdio:['pipe','pipe','pipe']});
+    const child=spawn('/usr/bin/python3',['-I','/app/src/document-worker.py',name],{shell:false,detached:true,cwd:'/app',env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8',HOME:'/tmp'},stdio:['pipe','pipe','pipe']});
     const chunks=[];let size=0,reason=null;
-    const stop=message=>{reason??=message;child.kill('SIGKILL');};
+    const stop=message=>{reason??=message;if(child.pid){try{process.kill(-child.pid,'SIGKILL');}catch{child.kill('SIGKILL');}}};
     const timer=setTimeout(()=>stop('Document operation timed out; verify actual file state before retrying'),20000);
     child.stdout.on('data',b=>{size+=b.length;if(size>MAX_OUTPUT)stop('Document output exceeds limit');else chunks.push(b);});
     child.stderr.resume();
