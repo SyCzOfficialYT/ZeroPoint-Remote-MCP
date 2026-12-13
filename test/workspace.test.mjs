@@ -19,7 +19,9 @@ test('workspace tool lifecycle, explicit permissions, bounds and traversal',asyn
   assert.equal(rw.tools.length,10);
   async function call(n,a){const r=await rw.execute(n,a);assert.notEqual(r.isError,true,JSON.stringify(r));return JSON.parse(r.content[0].text);}
   async function deny(n,a){assert.equal((await rw.execute(n,a)).isError,true,n+' '+JSON.stringify(a));}
-  assert.equal((await call('read_file',{path:'hello.txt'})).content,'hello world');
+  const single=await rw.execute('read_file',{path:'hello.txt'});
+  assert.notEqual(single.isError,true);
+  assert.match(single.content[0].text,/^Path: hello\.txt\nSHA-256: [a-f0-9]{64}\nBytes: 11\n\nhello world$/);
   assert.equal((await call('list_directory',{path:'.'})).total,1);
   assert.equal((await call('get_file_info',{path:'hello.txt'})).bytes,11);
   await call('create_directory',{path:'sub'});
