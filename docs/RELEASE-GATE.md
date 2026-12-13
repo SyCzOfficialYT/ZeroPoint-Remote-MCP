@@ -21,7 +21,9 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [ ] Configure final public HTTPS gateway and identity endpoints, verify external DNS/TLS and restricted administration.
 - [x] Operator-reported pinned-image Keycloak 26.6.4 and PostgreSQL 17.12 deployment: schema initialization, OIDC discovery and network SCRAM authentication verified. Local trust rules remain for hardening.
 - [x] Operator-reported local identity edge filter: ZeroPoint discovery HTTP 200, administration and master discovery HTTP 403 (2026-12-13). This is a local smoke test, not a complete proxy security assessment.
-- [ ] Review image security, harden database authentication, configure private administration, owner MFA and final public identity routing.
+- [x] Operator-reported NAS identity HTTPS test: ZeroPoint discovery HTTP 200, administration and master discovery HTTP 403. Test port only.
+- [x] Operator-reported static confidential OAuth client and exact client-provided redirect registered, owner created with required TOTP enrollment and credentials stored privately. Actual MFA completion and token exchange remain unverified.
+- [ ] Review image security, harden database authentication, configure private administration, complete owner MFA and final public identity routing.
 - [ ] Enroll each intended device explicitly and verify local allowlists and actual OS permissions.
 - [x] Operator-reported local Docker build, healthy gateway, unauthenticated status HTTP 401 and administrator status HTTP 200 on CachyOS (2026-12-13, revision 1a153ff). Local-only smoke test; no public TLS, OAuth or device execution claimed.
 - [x] Operator-reported CachyOS managed enrollment acceptance: admin authorization, pairing, redemption, replay denial, persistence after gateway restart and revocation all passed (2026-12-13). No real agent was enrolled.
