@@ -77,7 +77,7 @@ function invoke(id, name, args, actor) {
 }
 async function smallJson(req){let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error('Request too large');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.7.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.8.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
     {name:'ping_device',description:'Check the current relay connection for an enrolled device; does not execute a command.',inputSchema:{type:'object',properties:{device_id:{type:'string'}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
@@ -139,7 +139,7 @@ const server = http.createServer(async (req,res) => {
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.7.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.8.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
