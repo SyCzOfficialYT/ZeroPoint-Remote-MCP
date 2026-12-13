@@ -52,10 +52,30 @@ export function cleanTools(tools) {
   if (!Array.isArray(tools) || tools.length > 200) throw new Error('Invalid tool catalog');
   const result = new Map();
   for (const t of tools) {
-    if (!t || !TOOL_NAME.test(t.name) || result.has(t.name) ||
+    if (!t || typeof t.name !== 'string' || !TOOL_NAME.test(t.name) || result.has(t.name) ||
         !t.inputSchema || t.inputSchema.type !== 'object') throw new Error('Invalid tool schema');
     result.set(t.name, { name: t.name, description: String(t.description || '').slice(0, 12000),
       inputSchema: t.inputSchema, ...(t.annotations ? {annotations:t.annotations} : {}) });
   }
   return result;
+}
+
+/** Defense in depth: bound argument structure before handing it to a local validator.
+ * Does not replace dependency patching or OS access controls.
+ */
+export function validToolArguments(args) {
+  if(!args || Array.isArray(args) || typeof args!=='object')return false;
+  const stack=[[args,0]];let nodes=0;
+  while(stack.length){
+    const [value,depth]=stack.pop();
+    if(++nodes>100000||depth>32)return false;
+    if(value===null||typeof value==='string'||typeof value==='boolean')continue;
+    if(typeof value==='number'){if(!Number.isFinite(value))return false;continue;}
+    if(typeof value!=='object')return false;
+    const entries=Array.isArray(value)?value:Object.values(value);
+    if(entries.length>(Array.isArray(value)?20000:2048))return false;
+    if(nodes+stack.length+entries.length>100000)return false;
+    for(const entry of entries)stack.push([entry,depth+1]);
+  }
+  return true;
 }
