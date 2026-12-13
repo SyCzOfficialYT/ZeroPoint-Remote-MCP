@@ -44,8 +44,11 @@ export function run(env=process.env, backend={tools,execute}){
       active++;
       try {
         const r=await backend.execute(f.name,f.args);
-        if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'result',id:f.id,result:r}));
-      }finally{active--;}
+        let payload=JSON.stringify({type:'result',id:f.id,result:r});
+        if(Buffer.byteLength(payload)>MAX_FRAME)payload=JSON.stringify({type:'result',id:f.id,result:failure('Result too large; request fewer files or smaller results')});
+        if(ws.readyState===WebSocket.OPEN)ws.send(payload);
+      }catch{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'result',id:f.id,result:failure('Local operation failed; verify state before retrying')}));}
+      finally{active--;}
     });
     ws.on('error',()=>ws.terminate());
     ws.on('close',()=>{if(!stopped){console.log('Probe disconnected; reconnecting');timer=setTimeout(connect,delay);delay=Math.min(delay*2,30000);}});
