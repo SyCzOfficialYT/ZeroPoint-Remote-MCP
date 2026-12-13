@@ -147,3 +147,23 @@ test('P068 actual binary transfer between two distinct native fixture backends',
   await assert.rejects(transferFile(client,{source:'source',target:'target',filename:'transfer.bin',destination:'copied.bin'}));
   assert.deepEqual(await readFile(join(b,'copied.bin')),bytes);
 });
+
+test('P064/P072 live preview validates read-only capabilities and PNG frames',async()=>{
+  const {collectLiveFrame,assertLiveCapabilities}=await import('../scripts/live-view.mjs');
+  const annotations={readOnlyHint:true,destructiveHint:false};
+  const client={listTools:async()=>({tools:[{name:'fixture__telemetry',annotations},{name:'fixture__desktop_snapshot',annotations}]}),
+    callTool:async({name})=>name.endsWith('__telemetry')?{content:[{type:'text',text:JSON.stringify({cpuPercent:12})}]}:{content:[{type:'image',mimeType:'image/png',data:png.toString('base64')}]}};
+  await assertLiveCapabilities(client,'fixture',true);
+  const a=await collectLiveFrame(client,'fixture',{desktop:true});
+  assert.equal(a.metrics.cpuPercent,12);assert.deepEqual(a.image,png);
+  const b=await collectLiveFrame(client,'fixture');
+  assert.equal(b.image,null);
+  await assert.rejects(assertLiveCapabilities(client,'unapproved',true));
+});
+test('P062 actual locally configured profile execution',async t=>{
+  const root=await fixture(t);
+  const b=await createAdminBackend(root,{role:'operator',profiles:[{id:'fixture',executable:process.execPath,args:['-e','console.log("real-profile-fixture")']}]});
+  t.after(()=>b.close());
+  const r=parse(await b.execute('run_profile',{profile:'fixture'}));
+  assert.equal(r.code,0);assert.equal(r.stdout.trim(),'real-profile-fixture');
+});
