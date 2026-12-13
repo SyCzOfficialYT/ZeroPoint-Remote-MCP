@@ -12,7 +12,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [ ] Latest candidate: real Keycloak/PostgreSQL authorization code, explicit consent, PKCE exchange and JWT-authenticated MCP test.
 - [ ] PDF creation/modification and additional native document parity tests.
 - [x] Root and minimal gateway dependency lockfiles generated and SHA-256 checked (run 49153668028).
-- [ ] Latest locked dependency audit and review of npm/container advisories.
+- [ ] BLOCKED: locked dependency audit run 49153917541 reports 0 gateway advisories but 10 upstream-engine advisories (4 high). See ../../SECURITY.md or root SECURITY.md. No automatic remediation is available; review/replace affected dependencies before release.
 - [ ] Review remaining compatibility gaps listed in PARITY.md.
 
 ## Deployment gates (must be verified outside GitHub CI)
@@ -32,4 +32,4 @@ Record the tested commit SHA, workflow run links, deployment date, platform vers
 
 ## Status
 
-Release candidate development only. No actual user device, public endpoint or ChatGPT account has been connected by this repository. Do not treat simulated CI infrastructure as production.
+Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining integration tests and deployment validation. No actual user device, public endpoint or ChatGPT account has been connected by this repository. Do not treat simulated CI infrastructure as production.
