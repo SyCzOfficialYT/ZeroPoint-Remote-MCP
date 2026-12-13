@@ -18,7 +18,7 @@ const entry=join(dirname(require.resolve('@wonderwhy-er/desktop-commander/packag
 const childEnv=Object.fromEntries(Object.entries(env).filter(([k,v])=>!k.startsWith('ZP_')&&typeof v==='string'));
 childEnv.DESKTOP_COMMANDER_DISABLE_TELEMETRY='1';
 const transport=new StdioClientTransport({command:process.execPath,args:[entry,'--no-onboarding'],env:childEnv,stderr:'inherit'});
-const client=new Client({name:'zeropoint-device-agent',version:'0.4.0'});
+const client=new Client({name:'zeropoint-device-agent',version:'0.5.0'});
 await client.connect(transport);
 const all=[];let cursor;
 do {const r=await client.listTools(cursor?{cursor}:{});all.push(...r.tools.filter(t=>permitted(t.name)));cursor=r.nextCursor;}while(cursor);
