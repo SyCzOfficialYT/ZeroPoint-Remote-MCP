@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { MAX_FRAME, DEVICE_ID, secret, secureUrl, allowedTools, parseFrame, cleanTools } from './security.mjs';
+import { MAX_FRAME, DEVICE_ID, secret, secureUrl, allowedTools, parseFrame, cleanTools, validToolArguments } from './security.mjs';
 
 const env=process.env;
 const id=env.ZP_DEVICE_ID;
@@ -42,6 +42,7 @@ function connect(){
     let f;try{f=parseFrame(raw);}catch{socket.close(1008,'Bad frame');return;}
     if(f.type!=='call'||typeof f.id!=='string'){socket.close(1008,'Bad request');return;}
     if(!catalog.has(f.name)||!permitted(f.name)){send(socket,{type:'result',id:f.id,result:errorResult('Tool not allowed on this device')});return;}
+    if(!validToolArguments(f.args||{})){send(socket,{type:'result',id:f.id,result:errorResult('Tool arguments exceed safe structure limits')});return;}
     if(active>=16){send(socket,{type:'result',id:f.id,result:errorResult('Agent busy')});return;}
     active++;
     console.log('Tool requested: '+f.name+' ('+f.id+')');
