@@ -23,7 +23,7 @@ export function secureUrl(raw, protocol) {
     throw new Error('Expected a ' + protocol + ' URL without credentials, query or fragment');
   return url;
 }
-export function deviceSecrets(raw) {
+export function deviceSecrets(raw, allowEmpty=false) {
   const obj = JSON.parse(raw || '{}');
   if (!obj || Array.isArray(obj) || typeof obj !== 'object') throw new Error('Invalid device map');
   const map = new Map();
@@ -33,7 +33,7 @@ export function deviceSecrets(raw) {
     if ([...map.values()].includes(token)) throw new Error('Device secrets must be unique');
     map.set(id, token);
   }
-  if (!map.size) throw new Error('Enroll at least one device explicitly');
+  if (!map.size && !allowEmpty) throw new Error('Enroll at least one device explicitly');
   return map;
 }
 export function allowedTools(raw) {
