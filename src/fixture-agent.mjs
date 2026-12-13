@@ -24,7 +24,9 @@ export async function execute(name,args,root='/fixture'){
     return result(data.toString('utf8'));
   } catch {return failure('Fixture unavailable');}
 }
-export function run(env=process.env, backend={tools,execute}){
+export function run(env=process.env, backend={tools,execute}, options={}){
+  const socketFactory=options.socketFactory??((url,config)=>new WebSocket(url,config));
+  const random=options.random??Math.random;
   const id=env.ZP_DEVICE_ID;
   if(!DEVICE_ID.test(id||'')) throw Error('Invalid device ID');
   const token=secret(env.ZP_DEVICE_TOKEN,'Device token');
@@ -33,10 +35,10 @@ export function run(env=process.env, backend={tools,execute}){
   let socket,timer,watchdog,stopped=false,delay=1000,active=0;
   const clearWatchdog=()=>{clearTimeout(watchdog);watchdog=undefined;};
   function armWatchdog(ws){clearWatchdog();watchdog=setTimeout(()=>{if(socket===ws&&!stopped){console.log('Gateway heartbeat expired');ws.terminate();}},55000);}
-  function reconnectDelay(){const wait=Math.round(delay*(0.8+Math.random()*0.4));delay=Math.min(delay*2,30000);return Math.min(wait,30000);}
+  function reconnectDelay(){const wait=Math.round(delay*(0.8+random()*0.4));delay=Math.min(delay*2,30000);return Math.min(wait,30000);}
   function connect(){
     if(stopped)return;
-    const ws=new WebSocket(endpoint,{headers:{Authorization:'Bearer '+token,'X-ZeroPoint-Device':id},maxPayload:MAX_FRAME,handshakeTimeout:10000,perMessageDeflate:false});
+    const ws=socketFactory(endpoint,{headers:{Authorization:'Bearer '+token,'X-ZeroPoint-Device':id},maxPayload:MAX_FRAME,handshakeTimeout:10000,perMessageDeflate:false});
     socket=ws;
     ws.on('open',()=>{armWatchdog(ws);ws.send(JSON.stringify({type:'hello',tools:backend.tools}));console.log('ZeroPoint device agent connected');});
     ws.on('ping',()=>{if(socket===ws&&!stopped){delay=1000;armWatchdog(ws);}});
