@@ -2,7 +2,7 @@
 
 Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
 
-**Status: 0.6.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+**Status: 0.7.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
@@ -43,7 +43,7 @@ Open the dashboard using the admin token, enter a device ID, and issue a single-
 
 ## Device status dashboard
 
-Open the gateway root URL in your browser. Enter the owner client bearer token (or a suitable OAuth access token) to view online devices, last-seen timestamps, discovered tools, active requests and calls since gateway start. The token stays in page memory, not browser storage. The UI polls every five seconds; an optional separate admin token enables managed enrollment and revocation. Local engine analytics are disabled by the agent via DESKTOP_COMMANDER_DISABLE_TELEMETRY=1; other upstream network features must be reviewed separately.
+Open the gateway root URL in your browser. Enter the owner client bearer token (or a suitable OAuth access token) to view online devices, last-seen timestamps, discovered tools, active requests and recorded calls. The token stays in page memory, not browser storage. The UI polls every five seconds; an optional separate admin token enables managed enrollment and revocation. Local engine analytics are disabled by the agent via DESKTOP_COMMANDER_DISABLE_TELEMETRY=1; other upstream network features must be reviewed separately.
 
 ## Operational notes
 
@@ -55,13 +55,17 @@ Open the gateway root URL in your browser. Enter the owner client bearer token (
 - Linux, Windows, macOS and Termux require separate integration tests; upstream support varies. Do not assume that native document or terminal functions work on every platform.
 - Use only for authorized systems. Keep TLS certificate verification enabled. Treat a full-access MCP credential as equivalent to a shell login. Prefer restricted OS accounts, upstream allowlists and private network access.
 
+## Persistent usage counters
+
+Optionally set ZP_METRICS_FILE=/app/state/metrics.json for Compose, or a file in a private writable directory for direct launch. Aggregate call, returned-result and error counts persist across restarts. No commands, arguments or monthly quota are stored. Calls without replies are counted as calls but not results. Persistence failures are logged and do not replay requests. Without the setting, counters reset on restart.
+
 ## Compatibility
 
 See [the parity matrix](docs/PARITY.md) for verified tool families and outstanding gaps. The gateway exposes ping_device for read-only connectivity status; heartbeat responses update last-seen timestamps.
 
 ## Tests
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. OAuth, real-device reconnect and document parity must be tested separately.
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. A Linux CI test now starts the real agent with a temporary trusted TLS certificate, checks a read-only tool call over WSS, rejects writes outside the allowlist and tests reconnection. Client-to-gateway MCP uses loopback HTTP in this test. OAuth provider deployment, real hardware and document parity still require separate testing.
 
 ## License
 
