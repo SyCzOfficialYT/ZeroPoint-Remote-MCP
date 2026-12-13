@@ -24,7 +24,7 @@ export async function execute(name,args,root='/fixture'){
     return result(data.toString('utf8'));
   } catch {return failure('Fixture unavailable');}
 }
-export function run(env=process.env){
+export function run(env=process.env, backend={tools,execute}){
   const id=env.ZP_DEVICE_ID;
   if(!DEVICE_ID.test(id||'')) throw Error('Invalid device ID');
   const token=secret(env.ZP_DEVICE_TOKEN,'Device token');
@@ -35,7 +35,7 @@ export function run(env=process.env){
     if(stopped)return;
     const ws=new WebSocket(endpoint,{headers:{Authorization:'Bearer '+token,'X-ZeroPoint-Device':id},maxPayload:MAX_FRAME,handshakeTimeout:10000,perMessageDeflate:false});
     socket=ws;
-    ws.on('open',()=>{delay=1000;ws.send(JSON.stringify({type:'hello',tools}));console.log('ZeroPoint isolated probe connected');});
+    ws.on('open',()=>{delay=1000;ws.send(JSON.stringify({type:'hello',tools:backend.tools}));console.log('ZeroPoint device agent connected');});
     ws.on('message',async raw=>{
       let f;
       try{f=parseFrame(raw);}catch{ws.close(1008,'Bad frame');return;}
@@ -43,7 +43,7 @@ export function run(env=process.env){
       if(active>=4){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'result',id:f.id,result:failure('Probe busy')}));return;}
       active++;
       try {
-        const r=await execute(f.name,f.args);
+        const r=await backend.execute(f.name,f.args);
         if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'result',id:f.id,result:r}));
       }finally{active--;}
     });
