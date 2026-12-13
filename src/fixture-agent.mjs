@@ -30,12 +30,16 @@ export function run(env=process.env, backend={tools,execute}){
   const token=secret(env.ZP_DEVICE_TOKEN,'Device token');
   const endpoint=secureUrl(env.ZP_GATEWAY,'wss:');
   if(endpoint.pathname!=='/device') throw Error('Expected /device');
-  let socket,timer,stopped=false,delay=1000,active=0;
+  let socket,timer,watchdog,stopped=false,delay=1000,active=0;
+  const clearWatchdog=()=>{clearTimeout(watchdog);watchdog=undefined;};
+  function armWatchdog(ws){clearWatchdog();watchdog=setTimeout(()=>{if(socket===ws&&!stopped){console.log('Gateway heartbeat expired');ws.terminate();}},55000);}
+  function reconnectDelay(){const wait=Math.round(delay*(0.8+Math.random()*0.4));delay=Math.min(delay*2,30000);return Math.min(wait,30000);}
   function connect(){
     if(stopped)return;
     const ws=new WebSocket(endpoint,{headers:{Authorization:'Bearer '+token,'X-ZeroPoint-Device':id},maxPayload:MAX_FRAME,handshakeTimeout:10000,perMessageDeflate:false});
     socket=ws;
-    ws.on('open',()=>{delay=1000;ws.send(JSON.stringify({type:'hello',tools:backend.tools}));console.log('ZeroPoint device agent connected');});
+    ws.on('open',()=>{armWatchdog(ws);ws.send(JSON.stringify({type:'hello',tools:backend.tools}));console.log('ZeroPoint device agent connected');});
+    ws.on('ping',()=>{if(socket===ws&&!stopped){delay=1000;armWatchdog(ws);}});
     ws.on('message',async raw=>{
       let f;
       try{f=parseFrame(raw);}catch{ws.close(1008,'Bad frame');return;}
@@ -51,10 +55,11 @@ export function run(env=process.env, backend={tools,execute}){
       finally{active--;}
     });
     ws.on('error',()=>ws.terminate());
-    ws.on('close',()=>{if(!stopped){console.log('Probe disconnected; reconnecting');timer=setTimeout(connect,delay);delay=Math.min(delay*2,30000);}});
+    ws.on('close',()=>{if(socket!==ws)return;clearWatchdog();if(!stopped){const wait=reconnectDelay();console.log('Device disconnected; reconnecting in '+wait+' ms');timer=setTimeout(connect,wait);}});
   }
-  function stop(){stopped=true;clearTimeout(timer);socket?.terminate();}
+  function stop(){if(stopped)return;stopped=true;clearTimeout(timer);clearWatchdog();socket?.terminate();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);}
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   connect();
+  return {stop};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href)run();
