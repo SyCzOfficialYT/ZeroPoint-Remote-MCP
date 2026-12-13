@@ -59,8 +59,8 @@ function disconnect(id, device) {
 function invoke(id, name, args, actor) {
   if(!validToolArguments(args))return errorResult('Tool arguments exceed safe structure limits');
   const d = live.get(id);
+  if (!access.canCall(actor,id+'__'+name,d?.tools.get(name))) return errorResult('Tool not authorized');
   if (!d || d.ws.readyState !== WebSocket.OPEN || !d.tools.has(name)) return errorResult('Device/tool unavailable; refresh tool list');
-  if (!access.canCall(actor,id+'__'+name,d.tools.get(name))) return errorResult('Tool not authorized');
   if (d.pending.size >= 16) return errorResult('Device busy; concurrency safeguard reached');
   return new Promise(resolve => {
     const key = randomUUID();
