@@ -11,7 +11,7 @@ try {
     if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { throw "Missing private agent configuration: $config" }
     if ((Get-Item -LiteralPath $config).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Agent config must not be a reparse point.' }
     if (-not (Test-Path -LiteralPath 'node_modules/@wonderwhy-er/desktop-commander')) {
-        & npm.cmd install --ignore-scripts --no-audit --no-fund
+        & npm.cmd ci --ignore-scripts --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
     }
     Write-Host "Starting visible ZeroPoint agent for $DeviceId; Ctrl+C disconnects."
