@@ -2,7 +2,7 @@
 
 Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
 
-**Status: 0.1.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
+**Status: 0.2.0 development baseline, not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
@@ -20,9 +20,13 @@ Agent: create a separate private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_T
 
 Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Authorization: Bearer YOUR_CLIENT_TOKEN if supported. OAuth clients can use an external identity provider with JWT access tokens: set issuer, JWKS, audience and the exact owner subject in ZP_OAUTH_OWNER_SUB; grant the zeropoint:access scope only to the owner. The gateway publishes OAuth protected-resource metadata. An external authorization server must implement the client's registration/authorization requirements (including PKCE). ChatGPT custom connector compatibility and account eligibility have not been tested.
 
+## Device status dashboard
+
+Open the gateway root URL in your browser. Enter the owner client bearer token (or a suitable OAuth access token) to view online devices, last-seen timestamps, discovered tools, active requests and calls since gateway start. The token stays in page memory, not browser storage. The UI is read-only and polls every five seconds. Device enrollment and revocation still use gateway configuration. Local engine analytics are disabled by the agent via DESKTOP_COMMANDER_DISABLE_TELEMETRY=1; other upstream network features must be reviewed separately.
+
 ## Operational notes
 
-- Current implementation is single-owner: authorized client tokens can access all enrolled devices. No per-user ACLs, dashboard, pairing codes, session cancellation, or push tool-list notifications yet.
+- Current implementation is single-owner: authorized client tokens can access all enrolled devices. No per-user ACLs, browser-based pairing codes, session cancellation, or push tool-list notifications yet.
 - Refresh the client's tool discovery after connecting a device. All tool names are namespaced; exact third-party tool names and remote account tools are not replicated.
 - Local stdio tools may have their own configuration, security controls, telemetry and network behavior. Review upstream settings and dependency behavior before use; no vendor remote pairing command is invoked.
 - 16 concurrent calls per device, 8 MiB messages and bounded timeouts are safeguards, not monthly quotas. Timed-out operations may continue locally; inspect before retrying.
@@ -32,7 +36,7 @@ Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Auth
 
 ## Tests
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. OAuth, real-device reconnect and document parity must be tested separately.
+GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names. OAuth, real-device reconnect and document parity must be tested separately.
 
 ## License
 
