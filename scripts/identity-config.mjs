@@ -21,14 +21,14 @@ export function realmConfig(rawResource,clientId,rawRedirect,publicClient=false)
       implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,
       consentRequired:true,redirectUris:[redirect.href],webOrigins:[],
       attributes:{'pkce.code.challenge.method':'S256','oauth2.device.authorization.grant.enabled':'false'},
-      defaultClientScopes:['profile','zeropoint:access'],optionalClientScopes:[]}]
+      defaultClientScopes:['basic','zeropoint:access'],optionalClientScopes:[]}]
   };
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   const [resource,id,redirect,mode='confidential']=process.argv.slice(2);
   if(!['public','confidential'].includes(mode))throw Error('Choose public or confidential');
   const result=realmConfig(resource,id,redirect,mode==='public');
-  mkdirSync('identity/local',{recursive:true,mode:0o700});
+  mkdirSync('identity/local',{recursive:true,mode:0o755});
   writeFileSync('identity/local/zeropoint-realm.json',JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o644});
   console.log('Realm import created. No users or secrets included. Create the owner locally through Keycloak and configure MFA.');
 }
