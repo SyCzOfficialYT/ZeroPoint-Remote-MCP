@@ -130,3 +130,20 @@ test('P069 signed viewer tokens require issuer, audience, scope, client and exac
   assert.equal(await verifyAccessToken(await issue('unknown'),publicKey,policy),null);
   assert.equal(await verifyAccessToken(await issue('viewer','other'),publicKey,policy),null);
 });
+
+test('P068 actual binary transfer between two distinct native fixture backends',async t=>{
+  const {transferFile}=await import('../scripts/admin-client.mjs');
+  const a=await fixture(t),b=await fixture(t);
+  const bytes=Buffer.alloc(50000,91);
+  await writeFile(join(a,'transfer.bin'),bytes);
+  const src=await createAdminBackend(a),dst=await createAdminBackend(b,{role:'operator'});
+  t.after(()=>{src.close();dst.close()});
+  const devices={'source':src,'target':dst};
+  const client={listTools:async()=>({tools:Object.entries(devices).flatMap(([id,d])=>d.tools.map(x=>({...x,name:id+'__'+x.name})))}),
+    callTool:async({name,arguments:a})=>{const [id,n]=name.split('__');return devices[id].execute(n,a)}};
+  const result=await transferFile(client,{source:'source',target:'target',filename:'transfer.bin',destination:'copied.bin'});
+  assert.equal(result.verified,true);
+  assert.deepEqual(await readFile(join(b,'copied.bin')),bytes);
+  await assert.rejects(transferFile(client,{source:'source',target:'target',filename:'transfer.bin',destination:'copied.bin'}));
+  assert.deepEqual(await readFile(join(b,'copied.bin')),bytes);
+});
