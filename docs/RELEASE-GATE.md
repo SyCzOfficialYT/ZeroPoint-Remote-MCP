@@ -39,7 +39,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Actual ChatGPT single-file read with updated text envelope succeeded, including exact fixture content, size and SHA-256 (2026-12-13).
 - [x] Actual ChatGPT device inventory and ping confirm isolated diagnostic process agent online with seven advertised tools (2026-12-13).
 - [x] Actual ChatGPT diagnostic process acceptance (2026-12-13): all seven process tools called successfully. Diagnostic and interactive echo exited with code 0; dedicated wait fixture terminated with SIGKILL and verified terminated state. Session list confirmed no running test processes. Arbitrary host command execution remains unavailable.
-- [ ] Enroll P059 document agent with an empty dedicated fixture directory and verify self-generated document creation and reads from ChatGPT.
+- [x] Actual ChatGPT P059 acceptance: all eight document tools invoked successfully against dedicated fixture mount; PDF, DOCX and XLSX created and read back. Duplicate creation, excess PDF page range and mismatched extension rejected. PDF content verified unchanged. Untrusted-input security review and document editing remain open.
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
