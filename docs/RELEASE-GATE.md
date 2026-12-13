@@ -9,7 +9,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Prior local file lifecycle and interactive stdin/output fixtures passed.
 - [x] Filename/content search pagination passed on Windows and Linux in run 49153088274; document initialization race failed the overall run and was addressed.
 - [x] Windows and Linux including XLSX and DOCX round trips, PDF text extraction and filename/content search pagination passed in run 49154208266; latest revision must still pass.
-- [ ] Keycloak/PostgreSQL started and code exchange succeeded (run 49154208266), but the access token lacked sub. Assigning the built-in basic scope corrects the realm configuration; rerun required. Owner validation remains mandatory.
+- [x] Keycloak/PostgreSQL login, consent, S256 PKCE exchange, code replay rejection and JWT-authenticated MCP requests passed in run 49155267381 after explicit subject mapping. Owner validation remains mandatory.
 - [ ] PDF creation/modification and additional native document parity tests.
 - [x] Root and minimal gateway dependency lockfiles generated and SHA-256 checked (run 49153668028).
 - [ ] BLOCKED: locked dependency audit run 49153917541 reports 0 gateway advisories but 10 upstream-engine advisories (4 high). See [SECURITY.md](../SECURITY.md). No automatic remediation is available; review/replace affected dependencies before release.
@@ -20,7 +20,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [ ] Configure actual operator-owned HTTPS gateway and identity endpoints, DNS and TLS.
 - [ ] Set reviewed identity/database images, private credentials and owner MFA.
 - [ ] Enroll each intended device explicitly and verify local allowlists and actual OS permissions.
-- [ ] Run gateway preflight, then verify harmless read operations through the enrolled device.
+- [x] Operator-reported local Docker build, healthy gateway, unauthenticated status HTTP 401 and administrator status HTTP 200 on CachyOS (2026-12-13, revision 1a153ff). Local-only smoke test; no public TLS, OAuth or device execution claimed.
+- [ ] Run public HTTPS gateway preflight, then verify harmless read operations through the enrolled device.
 - [ ] Verify actual ChatGPT custom connector eligibility, discovery, OAuth callback, consent and tool calls on the intended account.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
 - [ ] Verify persistence, backups, rollback, patching, and production logging.
@@ -32,4 +33,4 @@ Record the tested commit SHA, workflow run links, deployment date, platform vers
 
 ## Status
 
-Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining integration tests and deployment validation. No actual user device, public endpoint or ChatGPT account has been connected by this repository. Do not treat simulated CI infrastructure as production.
+Release candidate v0.9.0-rc.1; stable release is blocked by dependency audit, remaining parity tests and deployment validation. The operator has started the isolated gateway on CachyOS. No device agent, public endpoint or ChatGPT account has been connected. Do not treat simulated CI infrastructure as production.
