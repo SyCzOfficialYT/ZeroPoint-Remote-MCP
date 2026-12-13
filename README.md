@@ -20,6 +20,15 @@ Agent: create a separate private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_T
 
 Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Authorization: Bearer YOUR_CLIENT_TOKEN if supported. OAuth clients can use an external identity provider with JWT access tokens: set issuer, JWKS, audience and the exact owner subject in ZP_OAUTH_OWNER_SUB; grant the zeropoint:access scope only to the owner. The gateway publishes OAuth protected-resource metadata. An external authorization server must implement the client's registration/authorization requirements (including PKCE). ChatGPT custom connector compatibility and account eligibility have not been tested.
 
+## Local enrollment helper
+
+On the gateway's local checkout run:
+
+    node scripts/enroll.mjs add h3x https://mcp.example.com
+    node scripts/enroll.mjs add cachyos https://mcp.example.com
+
+The helper generates separate random credentials and private agent environment files. The default allowlist is read-only. Merge the generated .devices.local.json registry into ZP_DEVICES in the gateway environment (preserve any manually enrolled devices), then restart the gateway. Transfer only the matching .env.agent.DEVICE_ID file securely to its owner-operated device. Use node --env-file=.env.agent.DEVICE_ID src/agent.mjs to connect. Revoke with node scripts/enroll.mjs revoke DEVICE_ID, update the gateway environment and restart. This is local explicit enrollment, not browser-based OAuth device authorization. Never commit the generated credentials.
+
 ## Device status dashboard
 
 Open the gateway root URL in your browser. Enter the owner client bearer token (or a suitable OAuth access token) to view online devices, last-seen timestamps, discovered tools, active requests and calls since gateway start. The token stays in page memory, not browser storage. The UI is read-only and polls every five seconds. Device enrollment and revocation still use gateway configuration. Local engine analytics are disabled by the agent via DESKTOP_COMMANDER_DISABLE_TELEMETRY=1; other upstream network features must be reviewed separately.
