@@ -37,7 +37,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator-reported native 0.2 local container acceptance: updated single-file text result contract and process lifecycle tests passed (revision 058fff5).
 - [x] Actual ChatGPT single-file read with updated text envelope succeeded, including exact fixture content, size and SHA-256 (2026-12-13).
 - [x] Actual ChatGPT device inventory and ping confirm isolated diagnostic process agent online with seven advertised tools (2026-12-13).
-- [ ] Refresh client catalog and verify profile listing, startup, stdin/output, session listing and termination through ChatGPT. No arbitrary host command execution is enabled.
+- [x] Actual ChatGPT diagnostic process acceptance (2026-12-13): all seven process tools called successfully. Diagnostic and interactive echo exited with code 0; dedicated wait fixture terminated with SIGKILL and verified terminated state. Session list confirmed no running test processes. Arbitrary host command execution remains unavailable.
 - [ ] Verify harmless read operations through the intended full device agent.
 - [x] Actual ChatGPT custom connector tool call list_paired_devices returned an empty JSON array (2026-12-13). The user-connected MCP is reachable; no device was connected. MFA completion and token claims were not independently inspected.
 - [ ] Verify safe write and terminal operations only on an authorized fixture; test disconnect/revocation and recovery.
