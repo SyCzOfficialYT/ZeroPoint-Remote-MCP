@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createRemoteJWKSet } from 'jose';
-import { verifyOwnerToken } from './oauth.mjs';
+import { verifyAccessToken } from './oauth.mjs';
+import { createAccessPolicy } from './access-policy.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -32,6 +33,7 @@ if (issuer) {
   if (!ownerSubject) throw new Error('ZP_OAUTH_OWNER_SUB must identify the authorized owner');
 }
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
+const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject);
 const scope = 'zeropoint:access';
 const live = new Map();
 const lastSeen = new Map();
@@ -48,7 +50,7 @@ async function authorize(req) {
   const token = bearer(req.headers.authorization);
   if (staticToken && equalSecret(token, staticToken)) return 'local-owner';
   if (!jwks || !token) return null;
-  return verifyOwnerToken(token,jwks,{issuer,audience,ownerSubject,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
+  return verifyAccessToken(token,jwks,{issuer,audience,subjects:access.subjects,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
 }
 function disconnect(id, device) {
   if (live.get(id) === device) {live.delete(id);lastSeen.set(id,new Date().toISOString());}
@@ -58,6 +60,7 @@ function invoke(id, name, args, actor) {
   if(!validToolArguments(args))return errorResult('Tool arguments exceed safe structure limits');
   const d = live.get(id);
   if (!d || d.ws.readyState !== WebSocket.OPEN || !d.tools.has(name)) return errorResult('Device/tool unavailable; refresh tool list');
+  if (!access.canCall(actor,id+'__'+name,d.tools.get(name))) return errorResult('Tool not authorized');
   if (d.pending.size >= 16) return errorResult('Device busy; concurrency safeguard reached');
   return new Promise(resolve => {
     const key = randomUUID();
@@ -83,10 +86,12 @@ function makeMcp(actor) {
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
     {name:'ping_device',description:'Check the current relay connection for an enrolled device; does not execute a command.',inputSchema:{type:'object',properties:{device_id:{type:'string'}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
-  ]}));
+  ].filter(t=>access.canCall(actor,t.name,t))}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    if (params.name === 'list_paired_devices' && !access.isOwner(actor)) return errorResult('Tool not authorized');
     if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify(deviceStatus())}]};
     if(params.name==='ping_device'){
+      if(!access.isOwner(actor))return errorResult('Tool not authorized');
       const id=params.arguments?.device_id;
       if(typeof id!=='string'||!registered(id))return errorResult('Unknown enrolled device');
       return {content:[{type:'text',text:JSON.stringify(statusOf(id))}]};
@@ -139,6 +144,7 @@ const server = http.createServer(async (req,res) => {
     const actor = path==='/api/status'&&isAdmin?'owner-admin':await authorize(req);
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
+      if(!isAdmin&&!access.isOwner(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
       return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
