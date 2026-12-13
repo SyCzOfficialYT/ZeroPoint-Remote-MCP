@@ -11,7 +11,7 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Windows and Linux including XLSX and DOCX round trips, PDF text extraction and filename/content search pagination passed in run 49154208266; latest revision must still pass.
 - [x] Keycloak/PostgreSQL login, consent, S256 PKCE exchange, code replay rejection and JWT-authenticated MCP requests passed in run 49155267381 after explicit subject mapping. Owner validation remains mandatory.
 - [x] Native workspace lifecycle, permission modes, revision checks and path rejection passed on Linux and Windows in run 49169978699. Docker and identity jobs passed; legacy engine audit remains blocked.
-- [ ] PDF creation/modification and additional native document parity tests.
+- [ ] P059 separate native document image: PDF, DOCX and XLSX create/read candidate implemented; isolated container round trips and package review required. No arbitrary document modification, OCR, full-fidelity rendering or untrusted-input production approval asserted.
 - [x] Root and minimal gateway dependency lockfiles generated and SHA-256 checked (run 49153668028).
 - [ ] BLOCKED: locked dependency audit run 49153917541 reports 0 gateway advisories but 10 upstream-engine advisories (4 high). See [SECURITY.md](../SECURITY.md). No automatic remediation is available; review/replace affected dependencies before release.
 - [ ] Review remaining compatibility gaps listed in PARITY.md.
