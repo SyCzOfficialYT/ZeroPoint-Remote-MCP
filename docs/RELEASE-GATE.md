@@ -19,7 +19,9 @@ A green CI run is necessary but does not prove real production readiness. Do not
 
 - [x] Operator-reported NAS-to-gateway SSH forwarding, local HTTPS reverse proxy with publicly trusted hostname certificate, DNS resolution of intended hostnames, health HTTP 200 and anonymous status HTTP 401 (2026-12-13). Test port only; no external reachability or OAuth asserted.
 - [ ] Configure final public HTTPS gateway and identity endpoints, verify external DNS/TLS and restricted administration.
-- [ ] Set reviewed identity/database images, private credentials and owner MFA.
+- [x] Operator-reported pinned-image Keycloak 26.6.4 and PostgreSQL 17.12 deployment: schema initialization, OIDC discovery and network SCRAM authentication verified. Local trust rules remain for hardening.
+- [x] Operator-reported local identity edge filter: ZeroPoint discovery HTTP 200, administration and master discovery HTTP 403 (2026-12-13). This is a local smoke test, not a complete proxy security assessment.
+- [ ] Review image security, harden database authentication, configure private administration, owner MFA and final public identity routing.
 - [ ] Enroll each intended device explicitly and verify local allowlists and actual OS permissions.
 - [x] Operator-reported local Docker build, healthy gateway, unauthenticated status HTTP 401 and administrator status HTTP 200 on CachyOS (2026-12-13, revision 1a153ff). Local-only smoke test; no public TLS, OAuth or device execution claimed.
 - [x] Operator-reported CachyOS managed enrollment acceptance: admin authorization, pairing, redemption, replay denial, persistence after gateway restart and revocation all passed (2026-12-13). No real agent was enrolled.
