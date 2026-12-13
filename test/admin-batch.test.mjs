@@ -119,3 +119,14 @@ test('P064/P065 actual isolated X11 capture and pointer input',{skip:process.env
   assert.match(actual.stdout,/x:40 y:50/);
   assert.equal(parse(await b.execute('desktop_click',{x:40,y:50})).code,0);
 });
+
+test('P069 signed viewer tokens require issuer, audience, scope, client and exact subject',async()=>{
+  const {generateKeyPair,SignJWT}=await import('jose');
+  const {verifyAccessToken}=await import('../src/oauth.mjs');
+  const {privateKey,publicKey}=await generateKeyPair('ES256');
+  const policy={issuer:'https://identity.example',audience:'https://gateway.example/mcp',subjects:['owner','viewer'],clientId:'client',tokenType:'Bearer'};
+  const issue=(subject,scope='zeropoint:access')=>new SignJWT({scope,azp:'client',typ:'Bearer'}).setProtectedHeader({alg:'ES256'}).setIssuer(policy.issuer).setAudience(policy.audience).setSubject(subject).setExpirationTime('5m').sign(privateKey);
+  assert.equal(await verifyAccessToken(await issue('viewer'),publicKey,policy),'viewer');
+  assert.equal(await verifyAccessToken(await issue('unknown'),publicKey,policy),null);
+  assert.equal(await verifyAccessToken(await issue('viewer','other'),publicKey,policy),null);
+});
