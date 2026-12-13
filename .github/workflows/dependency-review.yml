@@ -1,0 +1,53 @@
+name: Dependency remediation evidence
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/dependency-review.yml
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Review published candidates and advisories
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in @wonderwhy-er/desktop-commander exceljs unzipper zod zod-to-json-schema glob uuid; do
+            printf '\n--- %s ---\n' "$package"
+            npm view "$package" version dependencies --json
+          done
+          echo '--- Candidate patch versions (metadata only) ---'
+          for spec in 'unzipper@>0.12.4' 'zod@>=4.6.6' 'zod@3' 'glob@>14.0.5' 'uuid@>=11.1.1'; do
+            printf '\n--- %s ---\n' "$spec"
+            npm view "$spec" version --json || echo 'No matching published version or registry error'
+          done
+      - name: Preserve machine-readable audit evidence
+        shell: bash
+        run: |
+          mkdir -p review
+          npm audit --omit=dev --json > review/agent-audit.json || true
+          npm --prefix gateway audit --omit=dev --json > review/gateway-audit.json || true
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          for (const name of ['agent','gateway']) {
+            const report=JSON.parse(readFileSync('review/'+name+'-audit.json','utf8'));
+            if(report.error || !report.metadata?.vulnerabilities) throw Error('Audit unavailable: '+name);
+            console.log(name, JSON.stringify(report.metadata.vulnerabilities));
+            for(const [pkg,v] of Object.entries(report.vulnerabilities||{}))
+              console.log(JSON.stringify({package:pkg,severity:v.severity,range:v.range,fixAvailable:v.fixAvailable,via:v.via.map(x=>typeof x==='string'?x:{url:x.url,range:x.range,severity:x.severity})}));
+          }
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-review
+          path: review/
+          retention-days: 7
