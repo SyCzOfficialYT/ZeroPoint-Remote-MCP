@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: mcp-ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
@@ -54,3 +57,13 @@ jobs:
           curl -fsS http://127.0.0.1:8787/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/status)" = 401
           curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/status | grep '"monthlyQuota":null'
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: node scripts/ci-keycloak.mjs
