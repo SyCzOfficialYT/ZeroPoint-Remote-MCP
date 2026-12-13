@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { Metrics } from './metrics.mjs';
 import { Enrollment } from './enrollment.mjs';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +37,8 @@ const live = new Map();
 const lastSeen = new Map();
 const startedAt = Date.now();
 const statusOf=id=>{const d=live.get(id);return {id,online:!!d&&d.ws.readyState===WebSocket.OPEN,tools:d?.tools.size||0,lastSeen:lastSeen.get(id)||null};};
-const stats = {calls:0,results:0,errors:0};
+const metrics = new Metrics(env.ZP_METRICS_FILE || null,()=>log('metrics_persistence_failed'));
+const stats = metrics.data;
 const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
 function deviceStatus(){return [...devices.keys(),...(enrollment?.devices.keys()||[])].map(id=>({id,managed:!!enrollment?.devices.has(id),online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
 const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
@@ -62,7 +64,7 @@ function invoke(id, name, args, actor) {
       d.pending.delete(key); resolve(errorResult('Request timed out; execution may still be running. Inspect before retrying.'));
     }, 90000);
     d.pending.set(key, {resolve,timer});
-    stats.calls++;
+    metrics.update('call');
     log('tool_call',{actor,device:id,tool:name,request:key});
     try {
       const frame = JSON.stringify({type:'call',id:key,name,args});
@@ -75,7 +77,7 @@ function invoke(id, name, args, actor) {
 }
 async function smallJson(req){let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error('Request too large');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.6.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.7.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
     {name:'ping_device',description:'Check the current relay connection for an enrolled device; does not execute a command.',inputSchema:{type:'object',properties:{device_id:{type:'string'}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
@@ -137,7 +139,7 @@ const server = http.createServer(async (req,res) => {
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.6.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.7.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
@@ -176,7 +178,7 @@ server.on('upgrade',(req,socket,head)=>{
           const p=d.pending.get(f.id);if(!p)return;
           d.pending.delete(f.id);clearTimeout(p.timer);
           p.resolve(f.result && Array.isArray(f.result.content) ? f.result : errorResult('Invalid device response'));
-          stats.results++;if(f.result?.isError)stats.errors++;lastSeen.set(id,new Date().toISOString());
+          metrics.update(f.result?.isError||!Array.isArray(f.result?.content)?'error':'success');lastSeen.set(id,new Date().toISOString());
           log('tool_result',{device:id,request:f.id,error:!!f.result?.isError});
         } else ws.close(1008,'Invalid message');
       } catch {ws.close(1008,'Invalid frame');}
