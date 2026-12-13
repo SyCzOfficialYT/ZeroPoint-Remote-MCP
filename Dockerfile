@@ -1,8 +1,8 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
-COPY gateway/package.json ./
+COPY gateway/package.json gateway/package-lock.json ./
 # The relay never executes device tools. Install only gateway dependencies.
-RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node web/ ./web/
 RUN mkdir -p /app/state && chown node:node /app/state
