@@ -1,0 +1,14 @@
+{
+  "name": "zeropoint-gateway",
+  "version": "0.9.0-rc.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "jose": "^6.1.0",
+    "ws": "^8.18.3"
+  }
+}
