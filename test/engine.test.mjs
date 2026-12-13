@@ -46,5 +46,20 @@ test('local stdio engine exposes required tool families', {timeout:60000}, async
   // A fixed benign command on the disposable CI runner only; never disable upstream review.
   const terminal=await call('start_process',{command:'echo ZEROPOINT_CI_TERMINAL',timeout_ms:5000});
   assert.match(terminal,/ZEROPOINT_CI_TERMINAL/);
+  // A bounded, disposable child that receives stdin and echoes a fixed marker.
+  const script=join(dir,'interactive.cjs');
+  await writeFile(script,"process.stdin.once('data',()=>{console.log('ZEROPOINT_INTERACTIVE_REPLY');process.exit(0)});setTimeout(()=>process.exit(2),15000);console.log('READY');",'utf8');
+  const start=await client.callTool({name:'start_process',arguments:{command:'node "'+script+'"',timeout_ms:1000}});
+  assert.notEqual(start.isError,true,JSON.stringify(start.content));
+  const pid=start.structuredContent?.pid??Number(JSON.stringify(start.content).match(/PID (\d+)/)?.[1]);
+  assert.ok(Number.isInteger(pid)&&pid>0,'Expected a live child PID');
+  try{
+    const reply=await call('interact_with_process',{pid,input:'fixture-input',timeout_ms:3000});
+    if(!reply.includes('ZEROPOINT_INTERACTIVE_REPLY')){
+      assert.match(await call('read_process_output',{pid,timeout_ms:3000,offset:0}),/ZEROPOINT_INTERACTIVE_REPLY/);
+    }else assert.match(reply,/ZEROPOINT_INTERACTIVE_REPLY/);
+  }finally{
+    await client.callTool({name:'force_terminate',arguments:{pid}}).catch(()=>{});
+  }
 
 });
