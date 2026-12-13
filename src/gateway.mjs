@@ -68,7 +68,7 @@ function invoke(id, name, args, actor) {
   });
 }
 function makeMcp(actor) {
-  const server = new Server({name:'zeropoint-remote-mcp',version:'0.2.0'}, {capabilities:{tools:{}}});
+  const server = new Server({name:'zeropoint-remote-mcp',version:'0.3.0'}, {capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
@@ -97,7 +97,7 @@ const server = http.createServer(async (req,res) => {
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.2.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null});
+      return reply(res,200,{version:'0.3.0',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,monthlyQuota:null});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
