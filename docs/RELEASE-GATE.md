@@ -50,7 +50,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator screenshot confirms both migrated reverse proxy destinations (alternate loopback tunnel ports). Actual ChatGPT inventory and read-only smoke tests for all four agents succeeded after migration: probe status, workspace fixture read, process profiles, and document listing.
 - [x] Operator reported successful rolling update; actual ChatGPT read-only smoke tests for all four agents succeeded afterward. Container image tags and live watchdog fault recovery were not independently inspected.
 - [ ] Verify DSM task after a real reboot, actual installed image revisions, live watchdog recovery, isolated backup restore, patching and production logging.
-- [ ] P061 portable native agent candidate: verify Windows/Linux CI and actual Windows and Android/Termux enrollment with read-only fixture; no full host access or arbitrary shell.
+- [x] Operator-reported Termux native bundle installation and launch; actual ChatGPT inventory and ping confirm android-portable online with eight advertised tools.
+- [ ] P061 Android tool catalog refresh and end-to-end read-only fixture tests; actual Windows enrollment and smoke tests remain open. No full host access or arbitrary shell.
 - [ ] Confirm remaining usage limits of the chosen AI client/hosting infrastructure. ZeroPoint itself has no monthly call quota.
 
 ## Evidence
