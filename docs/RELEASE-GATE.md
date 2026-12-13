@@ -51,7 +51,8 @@ A green CI run is necessary but does not prove real production readiness. Do not
 - [x] Operator reported successful rolling update; actual ChatGPT read-only smoke tests for all four agents succeeded afterward. Container image tags and live watchdog fault recovery were not independently inspected.
 - [ ] Verify DSM task after a real reboot, actual installed image revisions, live watchdog recovery, isolated backup restore, patching and production logging.
 - [x] Operator-reported Termux native bundle installation and launch; actual ChatGPT inventory and ping confirm android-portable online with eight advertised tools.
-- [ ] P061 Android tool catalog refresh and end-to-end read-only fixture tests; actual Windows enrollment and smoke tests remain open. No full host access or arbitrary shell.
+- [x] Actual ChatGPT P061 Android end-to-end acceptance: all eight read-only portable tools succeeded on Android ARM64, Node v24.24.0, engine 0.5. Fixture listing, metadata, single/multiple reads, filename and content search verified; diagnostics disabled.
+- [ ] Actual Windows enrollment and smoke tests, Android background lifetime and broader capabilities remain open. No full host access or arbitrary shell.
 - [ ] Confirm remaining usage limits of the chosen AI client/hosting infrastructure. ZeroPoint itself has no monthly call quota.
 
 ## Evidence
