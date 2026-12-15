@@ -10,6 +10,12 @@ work=$(mktemp -d)
 tag="zeropoint-admin-acceptance:${rev:0:12}-$$"
 built=0
 cleanup() {
+  # Only remove the container created by this invocation, including after a timeout.
+  if [[ -s "$work/container.cid" ]]; then
+    local cid
+    cid=$(cat "$work/container.cid")
+    if [[ "$cid" =~ ^[0-9a-f]{64}$ ]]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi
+  fi
   if [[ "$built" == 1 ]]; then docker image rm "$tag" >/dev/null 2>&1 || true; fi
   rm -rf -- "$work"
 }
@@ -41,9 +47,23 @@ JS
 echo "=== Native admin and isolated X11 acceptance ==="
 docker build -f "$work/source/Dockerfile.admin-test" -t "$tag" "$work/source"
 built=1
-docker run --rm --network none --read-only --cap-drop ALL \
+echo "=== Starting bounded runtime tests (180s overall, 60s per test) ==="
+if timeout --signal=TERM --kill-after=10s 180s docker run --rm --init \
+  --cidfile "$work/container.cid" --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 768m --pids-limit 128 \
   --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
-  "$tag"
+  "$tag" xvfb-run -a -e /dev/stderr node --test --test-timeout=60000 test/admin-batch.test.mjs; then
+  echo "[PASS] Bounded runtime tests exited successfully"
+else
+  status=$?
+  echo "[FAIL] Native runtime tests exited with status $status (124 indicates timeout)." >&2
+  if [[ -s "$work/container.cid" ]]; then
+    cid=$(cat "$work/container.cid")
+    if [[ "$cid" =~ ^[0-9a-f]{64}$ ]]; then
+      docker logs --tail 100 "$cid" >&2 || true
+    fi
+  fi
+  exit "$status"
+fi
 echo "[PASS] P062-P072 integrated candidate acceptance"
 echo "[INFO] Real Docker/systemd targets and Eve service were not touched. Host deployment remains separate."
