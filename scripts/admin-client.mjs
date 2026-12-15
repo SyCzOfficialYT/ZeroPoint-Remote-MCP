@@ -21,9 +21,20 @@ export async function callJson(client,name,args){
   check(!r.isError&&Array.isArray(r.content)&&r.content.length===1&&r.content[0].type==='text','Tool failed: '+name);
   return JSON.parse(r.content[0].text);
 }
+async function catalog(client){
+  const tools=new Map();let cursor;const seen=new Set();
+  do{
+    const page=await client.listTools(cursor?{cursor}:{});
+    check(Array.isArray(page.tools),'Invalid tool catalog');
+    for(const t of page.tools){check(!tools.has(t.name),'Duplicate tool');tools.set(t.name,t)}
+    cursor=page.nextCursor;
+    if(cursor){check(!seen.has(cursor)&&seen.size<100,'Invalid catalog pagination');seen.add(cursor)}
+  }while(cursor);
+  return tools;
+}
 export async function transferFile(client,{source,target,filename,destination=filename}){
   check(DEVICE_ID.test(source||'')&&DEVICE_ID.test(target||'')&&source!==target&&validName(filename)&&validName(destination),'Invalid device or filename');
-  const tools=new Map((await client.listTools()).tools.map(t=>[t.name,t]));
+  const tools=await catalog(client);
   for(const [id,n,ro] of [[source,'binary_info',true],[source,'download_chunk',true],[target,'upload_begin',false],[target,'upload_chunk',false],[target,'upload_finish',false],[target,'upload_cancel',false],[target,'binary_info',true]]){
     const t=tools.get(id+'__'+n);check(t?.annotations?.readOnlyHint===ro,'Transfer capability missing: '+id+'__'+n);
   }
@@ -59,11 +70,52 @@ export async function transferFile(client,{source,target,filename,destination=fi
     throw e;
   }
 }
+// P075: relay verified chunks without assembling the artifact in client memory.
+export async function transferLargeFile(client,{source,target,filename,destination=filename}){
+  const LIMIT=128*1024*1024,CHUNK_BYTES=192*1024;
+  check(DEVICE_ID.test(source||'')&&DEVICE_ID.test(target||'')&&source!==target&&validName(filename)&&validName(destination),'Invalid device or filename');
+  const tools=await catalog(client);
+  for(const [id,n,ro] of [[source,'stream_download_begin',true],[source,'stream_download_chunk',true],[source,'stream_download_close',true],[target,'stream_upload_begin',false],[target,'stream_upload_chunk',false],[target,'stream_upload_finish',false],[target,'stream_upload_cancel',false]]){
+    check(tools.get(id+'__'+n)?.annotations?.readOnlyHint===ro,'Transfer capability missing: '+id+'__'+n);
+  }
+  const validId=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
+  const validSha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  let d,u,downloadClosed=false,finishing=false;
+  try{
+    d=await callJson(client,source+'__stream_download_begin',{filename});
+    check(validId(d.id)&&Number.isInteger(d.bytes)&&d.bytes>=0&&d.bytes<=LIMIT&&validSha(d.sha256)&&d.chunkBytes===CHUNK_BYTES&&d.nextOffset===0,'Invalid source metadata');
+    u=await callJson(client,target+'__stream_upload_begin',{filename:destination,bytes:d.bytes,sha256:d.sha256});
+    check(validId(u.id)&&u.bytes===d.bytes&&u.sha256===d.sha256&&u.nextOffset===0&&u.chunkBytes===CHUNK_BYTES,'Invalid destination session');
+    const hash=createHash('sha256');let offset=0;
+    do{
+      const r=await callJson(client,source+'__stream_download_chunk',{id:d.id,offset});
+      check(typeof r.base64==='string'&&r.base64.length<=262144,'Invalid source chunk');
+      const b=Buffer.from(r.base64,'base64');
+      check(b.length===Math.min(CHUNK_BYTES,d.bytes-offset)&&b.toString('base64')===r.base64&&r.nextOffset===offset+b.length&&r.eof===(r.nextOffset===d.bytes)&&r.sha256===d.sha256,'Invalid chunk sequence');
+      downloadClosed=r.eof;hash.update(b);
+      if(b.length){
+        const ack=await callJson(client,target+'__stream_upload_chunk',{id:u.id,offset,base64:r.base64});
+        check(ack.nextOffset===r.nextOffset,'Invalid destination offset');
+      }
+      offset=r.nextOffset;
+    }while(offset<d.bytes);
+    check(hash.digest('hex')===d.sha256,'Source checksum mismatch');
+    finishing=true;
+    const final=await callJson(client,target+'__stream_upload_finish',{id:u.id});
+    check(final.verified===true&&final.sha256===d.sha256&&final.bytes===d.bytes&&final.filename===destination,'Invalid final transfer result');
+    return {source,target,filename,destination,bytes:d.bytes,sha256:d.sha256,verified:true};
+  }catch(e){
+    if(validId(d?.id)&&!downloadClosed)await callJson(client,source+'__stream_download_close',{id:d.id}).catch(()=>{});
+    if(validId(u?.id)&&!finishing)await callJson(client,target+'__stream_upload_cancel',{id:u.id}).catch(()=>{});
+    if(finishing)throw Error('Transfer outcome may be unknown; inspect destination before retrying');
+    throw e;
+  }
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const [action,source,target,filename,destination]=process.argv.slice(2);
-  if(action!=='transfer')throw Error('Usage: admin-client.mjs transfer SOURCE_DEVICE TARGET_DEVICE FILENAME [DESTINATION]');
+  if(!['transfer','transfer-large'].includes(action))throw Error('Usage: admin-client.mjs transfer|transfer-large SOURCE_DEVICE TARGET_DEVICE FILENAME [DESTINATION]');
   let c;
-  try{c=await connectAdmin(process.env.ZP_ADMIN_MCP_URL,process.env.ZP_ADMIN_ACCESS_TOKEN);console.log(JSON.stringify(await transferFile(c,{source,target,filename,destination})))}
+  try{c=await connectAdmin(process.env.ZP_ADMIN_MCP_URL,process.env.ZP_ADMIN_ACCESS_TOKEN);console.log(JSON.stringify(await (action==='transfer-large'?transferLargeFile:transferFile)(c,{source,target,filename,destination})))}
   catch(e){console.error('Transfer failed; inspect approved source and destination state before retrying');process.exitCode=1}
   finally{await c?.close().catch(()=>{})}
 }
