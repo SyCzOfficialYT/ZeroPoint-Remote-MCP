@@ -429,3 +429,39 @@ test('Private persistent job metadata recovers completed and interrupted jobs wi
   assert.equal(old.output,'');assert.equal(old.outputPersisted,false);
   assert.equal(JSON.parse(await readFile(historyPath,'utf8')).jobs[1].state,'interrupted');
 });
+
+test('Project-local development profiles, orchestration, and failure gating',{skip:process.platform!=='linux'},async t=>{
+  const {mkdir}=await import('node:fs/promises');
+  const {developmentProfiles}=await import('../scripts/dev-profiles.mjs');
+  const {runDevelopmentPlan}=await import('../scripts/admin-client.mjs');
+  const root=await fixture(t);await mkdir(join(root,'project'));
+  const fragment=developmentProfiles({cargo:'/usr/bin/cargo',git:'/usr/bin/git',project:'project'});
+  assert.equal(fragment.profiles.length,8);
+  assert.equal(fragment.profiles.every(p=>p.cwd==='project'),true);
+  assert.deepEqual(fragment.profiles[0].args,['check','--locked','--offline']);
+  assert.doesNotThrow(()=>normalizePolicy({role:'operator',...fragment}));
+  assert.throws(()=>developmentProfiles({cargo:'/usr/bin/cargo',project:'../outside'}));
+  const profiles=[
+    {id:'check',executable:process.execPath,args:['-e','console.log(process.cwd())'],cwd:'project',timeoutMs:5000},
+    {id:'test',executable:process.execPath,args:['-e','console.log("test fixture")'],cwd:'project',timeoutMs:5000},
+    {id:'fail',executable:process.execPath,args:['-e','process.exit(7)'],timeoutMs:5000}
+  ];
+  const b=await createAdminBackend(root,{role:'operator',profileJobs:true,profiles});
+  t.after(()=>b.close());
+  const client={listTools:async()=>({tools:b.tools.map(x=>({...x,name:'fixture__'+x.name}))}),callTool:async({name,arguments:a})=>b.execute(name.split('__')[1],a)};
+  const allowed=new Set(profiles.map(p=>p.id));
+  const run=stages=>runDevelopmentPlan(client,{device:'fixture',stages,allowed,maxWaitMs:15000,pollMs:100});
+  await assert.rejects(run([['unknown']]));
+  const pass=await run([['check','test'],['test']]);
+  assert.equal(pass.success,true);
+  assert.equal(pass.completed.length,2);
+  assert.match(pass.completed[0].jobs[0].outputTail,/\/project/);
+  const fail=await run([['fail'],['check']]);
+  assert.equal(fail.success,false);assert.equal(fail.completed.length,1);
+  assert.equal(fail.completed[0].jobs[0].exitCode,7);
+  const linkPath=join(root,'alias');await symlink(join(root,'project'),linkPath);
+  const c=await createAdminBackend(root,{role:'operator',profiles:[{...profiles[0],cwd:'alias'}]});
+  t.after(()=>c.close());
+  assert.equal((await c.execute('run_profile',{profile:'check'})).isError,true);
+  assert.throws(()=>normalizePolicy({terminal:true,sudoProfiles:true,profiles:[{id:'sudo',executable:'/usr/bin/id',args:['-u'],sudo:true,cwd:'project'}]}));
+});
