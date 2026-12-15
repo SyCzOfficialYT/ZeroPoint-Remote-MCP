@@ -167,3 +167,51 @@ test('P062 actual locally configured profile execution',async t=>{
   const r=parse(await b.execute('run_profile',{profile:'fixture'}));
   assert.equal(r.code,0);assert.equal(r.stdout.trim(),'real-profile-fixture');
 });
+
+test('P073 opt-in native Linux jobs: actual output, concurrency, cancellation and timeout',{skip:process.platform!=='linux'},async t=>{
+  const root=await fixture(t);
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const profiles=[
+    {id:'build-fixture',executable:process.execPath,args:['-e','console.log("build-start");setTimeout(()=>console.log("build-done"),150)'],timeoutMs:5000},
+    {id:'wait-fixture',executable:process.execPath,args:['-e','console.log("waiting");setInterval(()=>{},1000)'],timeoutMs:5000},
+    {id:'timeout-fixture',executable:process.execPath,args:['-e','setInterval(()=>{},1000)'],timeoutMs:1000}
+  ];
+  const b=await createAdminBackend(root,{role:'operator',profileJobs:true,profiles});
+  t.after(()=>b.close());
+  const call=async(n,a={})=>parse(await b.execute(n,a));
+  const deny=async(n,a={})=>assert.equal((await b.execute(n,a)).isError,true,n);
+  const until=async(id,predicate)=>{
+    for(let i=0;i<200;i++){
+      const r=await call('read_profile_job',{id});
+      if(predicate(r))return r;
+      await pause(25);
+    }
+    assert.fail('Job did not reach expected state: '+id);
+  };
+  await deny('start_profile_job',{profile:'unknown'});
+  await deny('start_profile_job',{profile:'build-fixture',args:['unexpected']});
+  const first=await call('start_profile_job',{profile:'build-fixture'});
+  const second=await call('start_profile_job',{profile:'wait-fixture'});
+  await deny('start_profile_job',{profile:'wait-fixture'});
+  assert.equal((await call('list_profile_jobs')).jobs.length,2);
+  assert.ok((await call('telemetry')).cores>0);
+  const completed=await until(first.id,r=>r.state==='succeeded');
+  assert.equal(completed.exitCode,0);
+  assert.match(completed.output,/build-start[\s\S]*build-done/);
+  assert.equal(Buffer.from(completed.base64,'base64').toString('utf8'),completed.output);
+  const page=await call('read_profile_job',{id:first.id,offset:completed.nextOffset});
+  assert.equal(page.output,'');assert.equal(page.complete,true);
+  await until(second.id,r=>r.output.includes('waiting'));
+  assert.equal((await call('cancel_profile_job',{id:second.id})).state,'cancelling');
+  assert.equal((await until(second.id,r=>r.state==='cancelled')).complete,true);
+  const expired=await call('start_profile_job',{profile:'timeout-fixture'});
+  assert.equal((await until(expired.id,r=>r.state==='timed_out')).complete,true);
+  await deny('read_profile_job',{id:first.id,offset:99999});
+  const disabled=await createAdminBackend(root,{role:'operator',profiles});
+  t.after(()=>disabled.close());
+  assert.equal(disabled.tools.some(x=>x.name==='start_profile_job'),false);
+  const viewer=await createAdminBackend(root,{role:'viewer',profileJobs:true,profiles});
+  t.after(()=>viewer.close());
+  assert.equal(viewer.tools.some(x=>x.name==='start_profile_job'),false);
+  assert.throws(()=>normalizePolicy({profiles:[{...profiles[0],timeoutMs:0}]}));
+});
