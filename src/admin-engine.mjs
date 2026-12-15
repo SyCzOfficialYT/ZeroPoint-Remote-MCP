@@ -78,7 +78,7 @@ export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeou
     const env={PATH:process.env.PATH??'/usr/bin:/bin',LANG:'C.UTF-8'};
     if(process.platform==='win32')env.SystemRoot=process.env.SystemRoot??'C:\\Windows';
     // No pairing tokens, agent config, Docker host override or inherited SSH agent.
-    if(desktop)for(const k of ['DISPLAY','XAUTHORITY','HOME'])if(process.env[k])env[k]=process.env[k];
+    if(desktop)for(const k of ['DISPLAY','XAUTHORITY','HOME','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','YDOTOOL_SOCKET'])if(process.env[k])env[k]=process.env[k];
     if(toolchainEnv)for(const k of ['HOME','CARGO_HOME','RUSTUP_HOME'])if(process.env[k])env[k]=process.env[k];
     const child=spawn(executable,args,{shell:false,windowsHide:true,cwd,env,stdio:[interactive?'pipe':'ignore','pipe','pipe'],detached:process.platform!=='win32'});
     child.stdin?.on('error',()=>{});
@@ -100,7 +100,7 @@ export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeou
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
-  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics});
+  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal});
   const canonical=await realpath(root);
   const exec=options.runner??runFixed;
   const catalog=new Map(),handlers=new Map();
@@ -402,26 +402,29 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   }
   if(policy.desktop&&operator&&platform()==='linux'){
     // Visible local X11 session only; no display discovery or permission escalation.
+    const wayland=!!process.env.WAYLAND_DISPLAY&&!options.runner;
     async function screenshot(){
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');
-      const r=await run('import',['-window','root','-resize','1920x1080>','png:-'],{desktop:true,binary:true});
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');
+      const r=wayland?await run('grim',['-t','png','-'],{desktop:true,binary:true}):await run('import',['-window','root','-resize','1920x1080>','png:-'],{desktop:true,binary:true});
       check(r.code===0&&Buffer.isBuffer(r.stdout)&&r.stdout.length<=MAX_BINARY&&r.stdout.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return r.stdout;
     }
     add(descriptor('desktop_snapshot','View the locally enabled X11 session as an MCP PNG image.'),async()=>({content:[{type:'image',mimeType:'image/png',data:(await screenshot()).toString('base64')}]}));
     add(descriptor('desktop_capture','Capture the locally enabled X11 desktop to a new PNG in the workspace.',{filename:name},['filename'],false),async a=>{
       check(a.filename.endsWith('.png'),'Use PNG filename');return publish(a.filename,await screenshot());
     });
-    add(descriptor('desktop_click','Click coordinates on the explicitly enabled local X11 session.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),a=>{
+    add(descriptor('desktop_click','Click coordinates on the explicitly enabled local X11 session.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),async a=>{
+      if(wayland){const moved=await run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});if(moved.code!==0)return moved;return run('ydotool',['click',String([0xC0,0xC2,0xC1][(a.button??1)-1])],{desktop:true});}
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true});
     });
     add(descriptor('desktop_move','Move pointer in the explicitly enabled X11 session.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),a=>{
+      if(wayland)return run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y)],{desktop:true});
     });
     add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled X11 session.',{text:str(1024)},['text'],false),a=>{
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true});
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return wayland?run('wtype',['--',a.text],{desktop:true}):run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true});
     });
     add(descriptor('desktop_key','Send one supported navigation key to the locally enabled X11 session.',{key:choice('Escape','Return','Tab','Up','Down','Left','Right','Home','End','Page_Up','Page_Down')},['key'],false),a=>{
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['key',a.key],{desktop:true});
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return wayland?run('wtype',['-k',a.key],{desktop:true}):run('xdotool',['key',a.key],{desktop:true});
     });
   }
   const baseTools=base.tools.filter(t=>t.name!=='portable_info');

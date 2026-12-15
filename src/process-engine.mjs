@@ -1,5 +1,7 @@
 // P058: isolated process lifecycle, fixed diagnostic profiles; no arbitrary shell.
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { platform, arch, uptime, totalmem, freemem } from 'node:os';
 const MAX_SESSIONS=8, MAX_RUNNING=2, MAX_OUTPUT=65536, TIMEOUT=30000;
@@ -91,4 +93,104 @@ export function createProcessBackend(){
     }catch(e){return fail(String(e.message));}
   }
   return {tools,execute,close(){for(const s of sessions.values())terminate(s,'shutdown');}};
+}
+
+
+// Native asynchronous jobs and opt-in dedicated shared terminal.
+export function createNativeSessions(root){
+  const jobs=new Map(), cap=1024*1024;
+  const id={type:'string',pattern:'^[a-f0-9-]{36}$'};
+  const str=(maxLength=1024)=>({type:'string',maxLength});
+  const num=(minimum,maximum)=>({type:'integer',minimum,maximum});
+  const name={type:'string',pattern:'^zp-[a-f0-9]{12}$'};
+  const catalog=[
+    tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime.',{executable:str(),args:{type:'array',maxItems:32,items:str()},timeout_ms:num(1000,86400000),cwd:str()},['executable','args'],false),
+    tool('native_job_list','List native jobs.',{},[],true),
+    tool('native_job_read','Read output by absolute byte offset; includes base64.',{id,offset:num(0,Number.MAX_SAFE_INTEGER)},['id'],true),
+    tool('native_job_write','Write to job stdin or close it.',{id,text:str(16384),eof:{type:'boolean'}},['id','text'],false),
+    tool('native_job_stop','Request termination of an agent-owned job.',{id},['id'],false),
+    ...(process.platform==='win32'?[]:[
+      tool('shared_terminal_open','Open a dedicated tmux session; attach locally with the returned command.',{cwd:str()},[],false),
+      tool('shared_terminal_list','List dedicated ZeroPoint tmux sessions.',{},[],true),
+      tool('shared_terminal_read','Capture recent terminal output.',{name},['name'],true),
+      tool('shared_terminal_send','Send literal text and optionally Enter to a shared terminal.',{name,text:str(4096),enter:{type:'boolean'}},['name','text'],false),
+      tool('shared_terminal_close','Close a dedicated shared terminal.',{name},['name'],false)
+    ])
+  ];
+  const byName=new Map(catalog.map(t=>[t.name,t]));
+  const env=Object.fromEntries(['PATH','HOME','USER','LOGNAME','SHELL','TERM','TMPDIR','TMP','TEMP','SystemRoot','ComSpec','USERPROFILE','APPDATA','LOCALAPPDATA','PATHEXT','LANG','XDG_RUNTIME_DIR'].filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
+  const exec=promisify(execFile);
+  const tmux=async args=>(await exec('tmux',['-L','zeropoint','-f','/dev/null',...args],{env,cwd:root,timeout:5000,maxBuffer:256*1024})).stdout;
+  const view=j=>({id:j.id,state:j.state,code:j.code,signal:j.signal,reason:j.reason,firstOffset:j.first,totalBytes:j.total,startedAt:j.startedAt});
+  const active=j=>j.state==='running'||j.state==='stopping';
+  function stop(j,reason){
+    if(j.state!=='running')return;
+    j.reason=reason;j.state='stopping';
+    try{if(process.platform!=='win32'&&j.child.pid)process.kill(-j.child.pid,'SIGKILL');else j.child.kill('SIGKILL')}catch{}
+  }
+  function validate(n,a){
+    const s=byName.get(n)?.inputSchema;
+    check(s&&a&&typeof a==='object'&&!Array.isArray(a),'Invalid arguments');
+    check(Object.keys(a).every(k=>Object.hasOwn(s.properties,k))&&s.required.every(k=>Object.hasOwn(a,k)),'Unexpected or missing arguments');
+    for(const [k,v] of Object.entries(a)){
+      const p=s.properties[k];
+      if(p.type==='string')check(typeof v==='string'&&!v.includes('\0')&&v.length<=(p.maxLength??1024)&&(!p.pattern||new RegExp(p.pattern).test(v)),'Invalid '+k);
+      if(p.type==='integer')check(Number.isSafeInteger(v)&&v>=p.minimum&&v<=p.maximum,'Invalid '+k);
+      if(p.type==='boolean')check(typeof v==='boolean','Invalid '+k);
+      if(p.type==='array')check(Array.isArray(v)&&v.length<=p.maxItems&&v.every(x=>typeof x==='string'&&x.length<=p.items.maxLength&&!x.includes('\0')),'Invalid '+k);
+    }
+    if(a.cwd!==undefined)check(isAbsolute(a.cwd),'Absolute cwd required');
+  }
+  function start(a){
+    check(isAbsolute(a.executable),'Absolute executable required');
+    check([...jobs.values()].filter(active).length<4,'Active job limit reached');
+    if(jobs.size>=8){const old=[...jobs.values()].find(j=>!active(j));check(old,'Job capacity reached');jobs.delete(old.id);}
+    const child=spawn(a.executable,a.args,{cwd:a.cwd??root,env,shell:false,windowsHide:true,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
+    const j={id:randomUUID(),child,state:'running',code:null,signal:null,reason:null,first:0,total:0,buffer:Buffer.alloc(0),startedAt:new Date().toISOString(),input:0};
+    jobs.set(j.id,j);
+    const timer=setTimeout(()=>stop(j,'timeout'),a.timeout_ms??3600000);timer.unref();
+    const append=b=>{j.total+=b.length;const next=Buffer.concat([j.buffer,b]);j.buffer=Buffer.from(next.subarray(Math.max(0,next.length-cap)));j.first=j.total-j.buffer.length;};
+    child.stdout.on('data',append);child.stderr.on('data',append);child.stdin.on('error',()=>{});
+    child.once('error',()=>{clearTimeout(timer);j.state='failed';j.reason='spawn_failed'});
+    child.once('close',(code,signal)=>{clearTimeout(timer);j.code=code;j.signal=signal;j.state=j.reason?'failed':code===0?'exited':'failed';});
+    return view(j);
+  }
+  let closed=false;
+  return {tools:catalog,async execute(n,a){
+    try{
+      check(!closed,'Backend closed');validate(n,a);
+      if(n==='native_job_start')return ok(start(a));
+      if(n==='native_job_list')return ok([...jobs.values()].map(view));
+      if(n==='shared_terminal_open'){
+        const name='zp-'+randomUUID().replaceAll('-','').slice(0,12);
+        await tmux(['new-session','-d','-s',name,'-c',a.cwd??root,'-x','120','-y','32']);
+        return ok({name,attach:'tmux -L zeropoint attach -t '+name});
+      }
+      if(n==='shared_terminal_list'){
+        try{return ok({sessions:(await tmux(['list-sessions','-F','#{session_name}'])).trim().split('\n').filter(n=>/^zp-[a-f0-9]{12}$/.test(n))})}
+        catch(e){if(/no server running|failed to connect to server|error connecting/i.test(e.stderr??''))return ok({sessions:[]});throw e;}
+      }
+      if(n==='shared_terminal_read')return ok({name:a.name,output:await tmux(['capture-pane','-p','-S','-200','-t','='+a.name+':0.0'])});
+      if(n==='shared_terminal_send'){
+        if(a.text)await tmux(['send-keys','-t','='+a.name+':0.0','-l','--',a.text]);
+        if(a.enter)await tmux(['send-keys','-t','='+a.name+':0.0','Enter']);
+        return ok({sent:true});
+      }
+      if(n==='shared_terminal_close'){await tmux(['kill-session','-t','='+a.name]);return ok({closed:true});}
+      const j=jobs.get(a.id);check(j,'Unknown job');
+      if(n==='native_job_stop'){stop(j,'cancelled');return ok(view(j));}
+      if(n==='native_job_read'){
+        const requested=a.offset??j.first;check(requested<=j.total,'Offset beyond output');
+        const start=Math.max(requested,j.first),b=j.buffer.subarray(start-j.first,start-j.first+8192);
+        return ok({...view(j),offset:start,nextOffset:start+b.length,lostBytes:start-requested,output:b.toString('utf8'),base64:b.toString('base64')});
+      }
+      if(n==='native_job_write'){
+        check(j.state==='running'&&!j.child.stdin.destroyed&&!j.child.stdin.writableEnded,'Job stdin unavailable');
+        const bytes=Buffer.byteLength(a.text);check(bytes<=16384&&j.input+bytes<=cap,'Input limit reached');j.input+=bytes;
+        if(a.eof)j.child.stdin.end(a.text);else j.child.stdin.write(a.text);
+        return ok({acceptedBytes:bytes,eof:!!a.eof});
+      }
+      return fail('Unknown operation');
+    }catch(e){return fail(String(e.message).slice(0,512))}
+  },close(){closed=true;for(const j of jobs.values())stop(j,'shutdown');}};
 }
