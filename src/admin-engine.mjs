@@ -352,9 +352,10 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const baseTools=base.tools.filter(t=>t.name!=='portable_info');
   const baseNames=new Set(baseTools.map(t=>t.name));
   let queue=Promise.resolve();
+  const expiryTimer=setInterval(()=>{if(!closed){queue=queue.then(expireStreams).catch(()=>{})}},30000);expiryTimer.unref();
   return {tools:[...baseTools,...catalog.values()],execute(n,a){
     // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
+    const task=queue.then(async()=>{try{check(!closed,'Backend closing');if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
-  },close(){closed=true;clearInterval(interval);uploads.clear();for(const s of streams.values())void dropStream(s);for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close()}};
+  },close(){closed=true;clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
 }
