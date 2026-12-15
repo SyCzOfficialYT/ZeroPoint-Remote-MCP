@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth xdot
 COPY --chown=node:node gateway/package.json gateway/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/
-COPY --chown=node:node scripts/eve-adapter.mjs scripts/admin-client.mjs scripts/live-view.mjs ./scripts/
+COPY --chown=node:node scripts/eve-adapter.mjs scripts/admin-client.mjs scripts/dev-profiles.mjs scripts/live-view.mjs ./scripts/
 COPY --chown=node:node test/admin-batch.test.mjs ./test/
 USER node
 ENV ZP_TEST_X11=1
