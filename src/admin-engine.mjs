@@ -37,7 +37,7 @@ function names(values,pattern){
 }
 export function normalizePolicy(p={}){
   check(p&&typeof p==='object'&&!Array.isArray(p),'Invalid local policy');
-  check(Object.keys(p).every(k=>['role','diagnostics','profiles','containers','units','desktop','gpu','profileJobs','terminal','sudoProfiles','jobHistory'].includes(k)),'Unknown local policy key');
+  check(Object.keys(p).every(k=>['role','diagnostics','profiles','containers','units','desktop','gpu','profileJobs','terminal','sudoProfiles','jobHistory','unrestrictedTerminal'].includes(k)),'Unknown local policy key');
   const role=p.role??'viewer';
   check(['viewer','operator'].includes(role),'Invalid local role');
   check(p.diagnostics===undefined||typeof p.diagnostics==='boolean','Invalid diagnostics flag');
@@ -47,6 +47,8 @@ export function normalizePolicy(p={}){
   check(p.terminal===undefined||typeof p.terminal==='boolean','Invalid terminal flag');
   check(p.sudoProfiles===undefined||typeof p.sudoProfiles==='boolean','Invalid sudo flag');
   check(p.sudoProfiles!==true||p.terminal===true,'Sudo requires explicit terminal opt-in');
+  check(p.unrestrictedTerminal===undefined||typeof p.unrestrictedTerminal==='boolean','Invalid unrestricted terminal flag');
+  check(p.unrestrictedTerminal!==true||(role==='operator'&&p.terminal===true),'Unrestricted terminal requires local operator and terminal opt-in');
   check(p.jobHistory===undefined||typeof p.jobHistory==='boolean','Invalid job history flag');
   const profiles=new Map();
   check(Array.isArray(p.profiles??[])&&(p.profiles??[]).length<=16,'Invalid profiles');
@@ -66,7 +68,7 @@ export function normalizePolicy(p={}){
     check(x.sudo!==true||cwd==='.'&&x.toolchainEnv!==true,'Elevated profile must not use a workspace directory or toolchain environment');
     profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true,interactive:x.interactive===true,maxOutputBytes:x.maxOutputBytes??MAX_OUT,cwd,toolchainEnv:x.toolchainEnv===true});
   }
-  return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,jobHistory:p.jobHistory===true,profiles,
+  return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,unrestrictedTerminal:p.unrestrictedTerminal===true,jobHistory:p.jobHistory===true,profiles,
     containers:names(p.containers??[],/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
     units:names(p.units??[],/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service$/)};
 }
@@ -145,7 +147,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     }finally{sampling=false}
   }
   await sample();const interval=setInterval(()=>void sample().catch(()=>{}),5000);interval.unref();
-  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:'local account, dedicated workspace; no OS privilege granted'}));
+  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',unrestrictedTerminal:operator&&policy.terminal&&policy.unrestrictedTerminal&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:policy.unrestrictedTerminal?'local account and OS-authorized sudo; unrestricted terminal is not a sandbox':'local account, dedicated workspace; no OS privilege granted'}));
   add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),()=>history.at(-1));
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
   if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
@@ -169,13 +171,18 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');return runProfile(p);
     });
   }
-  // Terminal calls use exact locally approved argv. Sudo authorization remains with the OS.
+  // Exact profiles are the default. The owner may locally opt into unrestricted argv; OS sudo policy still applies.
   if(operator&&policy.terminal&&platform()==='linux'){
     const approved=[...policy.profiles.values()].filter(p=>!p.sudo||policy.sudoProfiles);
-    add(descriptor('terminal_commands','List locally approved exact terminal commands. Never place secrets in profiles.'),()=>({commands:approved.map(p=>({executable:p.executable,args:p.args,sudo:p.sudo})),sudoEnabled:policy.sudoProfiles}));
-    add(descriptor('terminal_execute','Execute an exact locally approved command with no shell evaluation. Elevated commands require explicit local sudo policy.',{executable:str(1024),args:{type:'array',maxItems:32,items:{type:'string',maxLength:1024}},sudo:{type:'boolean'}},['executable','args','sudo'],false),async a=>{
+    add(descriptor('terminal_commands','List locally approved exact terminal commands. Never place secrets in profiles.'),()=>({commands:approved.map(p=>({executable:p.executable,args:p.args,sudo:p.sudo})),sudoEnabled:policy.sudoProfiles,unrestrictedTerminal:policy.unrestrictedTerminal}));
+    add(descriptor('terminal_execute',policy.unrestrictedTerminal?'Execute any absolute executable with explicit arguments as the local account or via OS-authorized noninteractive sudo. Full host access in this opt-in mode.':'Execute an exact locally approved command with no shell evaluation. Elevated commands require explicit local sudo policy.',{executable:str(1024),args:{type:'array',maxItems:32,items:{type:'string',maxLength:1024}},sudo:{type:'boolean'}},['executable','args','sudo'],false),async a=>{
       const matches=approved.filter(p=>p.executable===a.executable&&p.sudo===a.sudo&&p.args.length===a.args.length&&p.args.every((v,i)=>v===a.args[i]));
-      check(matches.length===1,'Terminal command not approved or ambiguous');const p=matches[0];
+      let p;
+      if(policy.unrestrictedTerminal){
+        check(isAbsolute(a.executable)&&!a.executable.includes('\0'),'Absolute executable required');
+        check(!a.sudo||policy.sudoProfiles,'Sudo is not enabled locally');
+        p={executable:a.executable,args:[...a.args],sudo:a.sudo,cwd:'.',timeoutMs:15000,toolchainEnv:false};
+      }else{check(matches.length===1,'Terminal command not approved or ambiguous');p=matches[0];}
       // -k with a command ignores cached authentication; -n never prompts.
       // No password is accepted or stored. Local sudoers must explicitly authorize the exact operation.
       const opts={timeout:Math.min(p.timeoutMs,15000)};
