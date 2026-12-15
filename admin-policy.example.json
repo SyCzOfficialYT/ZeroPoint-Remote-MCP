@@ -8,5 +8,6 @@
   "units": [],
   "profileJobs": false,
   "terminal": false,
-  "sudoProfiles": false
+  "sudoProfiles": false,
+  "jobHistory": false
 }
