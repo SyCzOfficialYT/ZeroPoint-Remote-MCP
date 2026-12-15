@@ -8,6 +8,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {createPortableBackend} from './portable-agent.mjs';
 
 const MAX_BINARY=4*1024*1024, CHUNK=48*1024, MAX_OUT=128*1024;
+const STREAM_MAX=128*1024*1024, STREAM_CHUNK=192*1024, STREAM_TTL=120000;
 const check=(x,m)=>{if(!x)throw Error(m)};
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const ok=x=>({content:[{type:'text',text:JSON.stringify(x)}]});
@@ -197,6 +198,94 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     const b=await binaryRead(a.filename);check(digest(b)===a.expected_sha256,'Revision mismatch');check(a.offset<=b.length,'Offset exceeds file');
     const chunk=b.subarray(a.offset,a.offset+CHUNK);return {base64:chunk.toString('base64'),nextOffset:a.offset+chunk.length,eof:a.offset+chunk.length===b.length};
   });
+  // P075: bounded disk-backed transfers; never load the whole artifact into RAM.
+  const streams=new Map();
+  const streamId=str(32,'^[a-f0-9]{32}$');
+  const sameFile=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs&&a.nlink===b.nlink;
+  const streamView=s=>({id:s.id,filename:s.filename,bytes:s.size,nextOffset:s.offset,chunkBytes:STREAM_CHUNK,sha256:s.sha});
+  async function dropStream(s){
+    streams.delete(s.id);
+    await s.file.close().catch(()=>{});
+    if(s.temp)await unlink(s.temp).catch(()=>{});
+  }
+  async function expireStreams(){
+    for(const s of streams.values())if(Date.now()-s.touched>STREAM_TTL)await dropStream(s);
+  }
+  async function getStream(id,kind){
+    await expireStreams();const s=streams.get(id);check(s&&s.kind===kind,'Transfer unavailable');
+    s.touched=Date.now();return s;
+  }
+  async function hashHandle(f,size){
+    const h=createHash('sha256'),buf=Buffer.alloc(1024*1024);let offset=0;
+    while(offset<size){
+      const {bytesRead}=await f.read(buf,0,Math.min(buf.length,size-offset),offset);
+      check(bytesRead>0,'Unexpected end of file');h.update(buf.subarray(0,bytesRead));offset+=bytesRead;
+    }
+    return h.digest('hex');
+  }
+  add(descriptor('stream_download_begin','Open a bounded verified artifact download; fixed workspace filename, no external paths.',{filename:name},['filename']),async a=>{
+    check(!closed,'Backend closing');await expireStreams();check(streams.size<2,'Transfer capacity reached');
+    const p=safeName(a.filename),before=await lstat(p);
+    check(before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size<=STREAM_MAX,'Unsupported artifact');
+    const f=await open(p,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
+    try{
+      const meta=await f.stat();check(meta.isFile()&&sameFile(before,meta),'Artifact changed');
+      const sha=await hashHandle(f,meta.size);check(sameFile(meta,await f.stat()),'Artifact changed');
+      const s={id:randomBytes(16).toString('hex'),kind:'download',filename:a.filename,size:meta.size,offset:0,sha,file:f,meta,p,touched:Date.now()};
+      streams.set(s.id,s);return streamView(s);
+    }catch(e){await f.close().catch(()=>{});throw e}
+  });
+  add(descriptor('stream_download_chunk','Read the next verified artifact chunk; verify final SHA-256 on the receiving client.',{id:streamId,offset:integer(0,STREAM_MAX)},['id','offset']),async a=>{
+    const s=await getStream(a.id,'download');
+    check(a.offset===s.offset,'Unexpected offset');
+    try{
+      check(sameFile(s.meta,await s.file.stat())&&sameFile(s.meta,await lstat(s.p)),'Artifact changed');
+      const length=Math.min(STREAM_CHUNK,s.size-s.offset),b=Buffer.alloc(length);let got=0;
+      while(got<length){const r=await s.file.read(b,got,length-got,s.offset+got);check(r.bytesRead>0,'Unexpected end of file');got+=r.bytesRead}
+      check(sameFile(s.meta,await s.file.stat())&&sameFile(s.meta,await lstat(s.p)),'Artifact changed');
+      s.offset+=got;const eof=s.offset===s.size;
+      const result={base64:b.toString('base64'),nextOffset:s.offset,eof,sha256:s.sha};
+      if(eof)await dropStream(s);return result;
+    }catch(e){await dropStream(s);throw e}
+  });
+  add(descriptor('stream_download_close','Close an unfinished read-only download session.',{id:streamId},['id']),async a=>{
+    const s=await getStream(a.id,'download');await dropStream(s);return {closed:true};
+  });
+  if(operator){
+    add(descriptor('stream_upload_begin','Start a disk-backed create-only artifact upload with expected size and SHA-256.',{filename:name,bytes:integer(0,STREAM_MAX),sha256:sha},['filename','bytes','sha256'],false),async a=>{
+      check(!closed,'Backend closing');await expireStreams();check(streams.size<2,'Transfer capacity reached');
+      const p=safeName(a.filename);
+      try{await lstat(p);throw Error('Destination already exists')}catch(e){if(e.code!=='ENOENT')throw e}
+      const id=randomBytes(16).toString('hex'),temp=join(canonical,'.zp-stream-'+id+'.tmp');
+      const f=await open(temp,'wx+',0o600);
+      const s={id,kind:'upload',filename:a.filename,size:a.bytes,offset:0,sha:a.sha256,file:f,temp,p,touched:Date.now()};
+      streams.set(id,s);return streamView(s);
+    });
+    add(descriptor('stream_upload_chunk','Write the next ordered base64 artifact chunk to private staging.',{id:streamId,offset:integer(0,STREAM_MAX),base64:str(262144,'^[A-Za-z0-9+/]+={0,2}$')},['id','offset','base64'],false),async a=>{
+      const s=await getStream(a.id,'upload');check(a.offset===s.offset,'Unexpected offset');
+      const b=Buffer.from(a.base64,'base64');
+      check(b.length>0&&b.length<=STREAM_CHUNK&&b.toString('base64')===a.base64&&s.offset+b.length<=s.size,'Invalid chunk');
+      let written=0;
+      try{
+        while(written<b.length){const r=await s.file.write(b,written,b.length-written,s.offset+written);check(r.bytesWritten>0,'Short write');written+=r.bytesWritten}
+        s.offset+=written;return {nextOffset:s.offset};
+      }catch(e){await dropStream(s);throw e}
+    });
+    add(descriptor('stream_upload_finish','Verify staged artifact size and SHA-256 before atomic create-only publication.',{id:streamId},['id'],false),async a=>{
+      const s=await getStream(a.id,'upload');check(s.offset===s.size,'Incomplete transfer');
+      try{
+        await s.file.sync();const meta=await s.file.stat();
+        check(meta.isFile()&&meta.nlink===1&&meta.size===s.size&&sameFile(meta,await lstat(s.temp)),'Staged artifact changed');
+        check(await hashHandle(s.file,s.size)===s.sha,'Checksum mismatch');
+        check(sameFile(meta,await s.file.stat())&&sameFile(meta,await lstat(s.temp)),'Staged artifact changed');
+        await link(s.temp,s.p);
+        return {filename:s.filename,bytes:s.size,sha256:s.sha,verified:true};
+      }finally{await dropStream(s)}
+    });
+    add(descriptor('stream_upload_cancel','Discard an unfinished staged upload.',{id:streamId},['id'],false),async a=>{
+      const s=await getStream(a.id,'upload');await dropStream(s);return {cancelled:true};
+    });
+  }
   // A bounded in-memory transfer, with explicit SHA-256 and atomic create-only publication.
   const uploads=new Map();let buffered=0;
   function expire(){for(const [id,u] of uploads)if(Date.now()-u.touched>120000){buffered-=u.size;uploads.delete(id)}}
@@ -267,5 +356,5 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     // Serialize extended mutations; never replay a lost response.
     const task=queue.then(async()=>{try{if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
-  },close(){closed=true;clearInterval(interval);uploads.clear();for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close()}};
+  },close(){closed=true;clearInterval(interval);uploads.clear();for(const s of streams.values())void dropStream(s);for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close()}};
 }
