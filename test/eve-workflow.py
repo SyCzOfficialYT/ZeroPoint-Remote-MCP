@@ -43,3 +43,15 @@ s,d,l=m.advance(target,"",save,run,artifact)
 assert s=="verified" and json.loads(l)["evidence"][0]["sha256"]==a["sha256"]
 assert m.advance(target,"",save,run,lambda p:response(p[0]["name"],{"filename":"result.bin","bytes":len(data),"sha256":"0"*64}))[0]=="review_required"
 print("[PASS] Artifact size and SHA-256 verification; mismatches stop workflow")
+
+pinned=m.validate([{"kind":"application","device":"fixture","adapter":"python","script":"x.py","script_sha256":"a"*64,"script_bytes":3}])
+before=len(calls)
+assert m.advance(pinned,"",save,run,lambda p:response(p[0]["name"],{"filename":"x.py","bytes":3,"sha256":"b"*64}))[0]=="review_required"
+assert len(calls)==before
+def broken(_):raise TimeoutError("fixture")
+s,d,l=m.advance(target,"",save,run,broken)
+assert s=="waiting" and json.loads(l)["retries"]==1
+s,d,l=m.advance(target,l,save,run,broken)
+assert s=="waiting" and json.loads(l)["retries"]==2
+assert m.advance(target,l,save,run,broken)[0]=="review_required"
+print("[PASS] Script pin blocks changed script; read-only retries bounded to two")

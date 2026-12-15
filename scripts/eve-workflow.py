@@ -18,7 +18,10 @@ def validate(steps):
         if kind=="profile":
             if set(s)!={"kind","device","profile"} or not isinstance(s["profile"],str) or not NAME.fullmatch(s["profile"]):raise ValueError("Invalid profile")
         elif kind=="application":
-            if set(s)-{"kind","device","adapter","script","timeout_ms"} or not {"kind","device","adapter","script"}<=set(s) or not isinstance(s["adapter"],str) or not NAME.fullmatch(s["adapter"]) or not isinstance(s["script"],str) or not 1<=len(s["script"])<=512:raise ValueError("Invalid application")
+            if set(s)-{"kind","device","adapter","script","timeout_ms","script_sha256","script_bytes"} or not {"kind","device","adapter","script"}<=set(s) or not isinstance(s["adapter"],str) or not NAME.fullmatch(s["adapter"]) or not isinstance(s["script"],str) or not 1<=len(s["script"])<=512:raise ValueError("Invalid application")
+            if "script_sha256" in s or "script_bytes" in s:
+                if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}",s["script"]) or not isinstance(s.get("script_sha256"),str) or not re.fullmatch(r"[a-f0-9]{64}",s["script_sha256"]) or type(s.get("script_bytes")) is not int or not 1<=s["script_bytes"]<=4*1024*1024:
+                    raise ValueError("Invalid script pin")
             if "timeout_ms" in s and (type(s["timeout_ms"]) is not int or not 1000<=s["timeout_ms"]<=86400000):raise ValueError("Invalid timeout")
         elif kind=="artifact":
             if set(s)!={"kind","device","filename","sha256","bytes"} or not isinstance(s["filename"],str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}",s["filename"]) or not isinstance(s["sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",s["sha256"]) or type(s["bytes"]) is not int or not 1<=s["bytes"]<=4*1024*1024:
@@ -61,6 +64,8 @@ def preflight(steps,catalog):
             required=[(step["device"]+"__start_profile_job",False),(step["device"]+"__read_profile_job",True)]
         else:
             required=[(step["device"]+"__application_script_start",False),(step["device"]+"__native_job_status",True)]
+        if kind=="application" and "script_sha256" in step:
+            required.append((step["device"]+"__binary_info",True))
         for name,reading in required:
             if name not in names or (reading and names[name].get("readOnly") is not True):
                 raise ValueError("Workflow tool unavailable or not authorized: "+name)
@@ -76,6 +81,8 @@ def advance(target,linked,checkpoint,executor=None,readonly=None,catalog=None):
     def outcome(status,detail,receipt=state):
         return status,f"ZeroPoint-Workflow: {i}/{len(steps)} bestätigt. {detail}",encode(receipt)
     if phase=="dispatching":
+        if i<len(steps) and steps[i]["kind"] in ("check","artifact") and state.get("retries",0)<2:
+            return outcome("waiting","Lesende Prüfung wird nach Unterbrechung wiederholt.",{**state,"phase":"ready","retries":state.get("retries",0)+1})
         return outcome("review_required","Unterbrochener Aufruf ohne bestätigte Job-ID; keine Wiederholung.")
     if i==len(steps):
         if phase!="ready":raise ValueError("Invalid completed state")
@@ -112,12 +119,23 @@ def advance(target,linked,checkpoint,executor=None,readonly=None,catalog=None):
     elif kind=="check":name=s["tool"];args=s["arguments"]
     elif kind=="profile":name=s["device"]+"__start_profile_job";args={"profile":s["profile"]}
     else:name=s["device"]+"__application_script_start";args={k:s[k] for k in ("adapter","script","timeout_ms") if k in s}
-    dispatch={"digest":digest,"index":i,"phase":"dispatching","evidence":evidence}
+    if kind=="application" and "script_sha256" in s:
+        info=s["device"]+"__binary_info"
+        try:
+            r=readonly([{"name":info,"arguments":{"filename":s["script"]}}])
+            v,row=result_value(r,info)
+        except Exception:
+            return outcome("review_required","Skriptintegrität nicht bestätigt; nichts gestartet.")
+        if r.get("success") is not True or row.get("ok") is not True or v.get("filename")!=s["script"] or v.get("sha256")!=s["script_sha256"] or v.get("bytes")!=s["script_bytes"]:
+            return outcome("review_required","Skript wurde verändert; nichts gestartet.")
+    dispatch={"digest":digest,"index":i,"phase":"dispatching","evidence":evidence,"retries":state.get("retries",0)}
     checkpoint(encode(dispatch),f"ZeroPoint-Workflow: Schritt {i+1}/{len(steps)} wird aufgerufen.")
     try:
         r=(readonly if kind in ("check","artifact") else executor)([{"name":name,"arguments":args}])
         v,row=result_value(r,name)
     except Exception:
+        if kind in ("check","artifact") and dispatch["retries"]<2:
+            return outcome("waiting","Lesende Prüfung vorübergehend nicht bestätigt; erneute Abfrage.",{**dispatch,"phase":"ready","retries":dispatch["retries"]+1})
         return outcome("review_required","Aufruf nicht bestätigt; kein automatischer Neustart.",dispatch)
     if kind=="artifact":
         if r.get("success") is True and row.get("ok") is True and v.get("filename")==s["filename"] and type(v.get("bytes")) is int and v["bytes"]==s["bytes"] and v.get("sha256")==s["sha256"]:
