@@ -5,5 +5,6 @@
   "gpu": false,
   "profiles": [],
   "containers": [],
-  "units": []
+  "units": [],
+  "profileJobs": false
 }
