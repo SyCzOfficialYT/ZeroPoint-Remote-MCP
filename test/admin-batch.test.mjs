@@ -252,3 +252,47 @@ test('P074 scoped source pagination, verified nested copies and atomic multi-edi
   const page=await call('read_text_range',{path:'many.txt',start_line:1,line_count:2});
   assert.equal(page.endLine,1);assert.equal(page.nextLine,2);
 });
+
+test('Terminal: exact argv, explicit sudo policy and no password forwarding',{skip:process.platform!=='linux'},async t=>{
+  const root=await fixture(t),calls=[];
+  const profiles=[
+    {id:'ordinary',executable:process.execPath,args:['-e','console.log("terminal-fixture")']},
+    {id:'elevated',executable:'/usr/bin/id',args:['-u'],sudo:true}
+  ];
+  assert.throws(()=>normalizePolicy({profiles}));
+  assert.throws(()=>normalizePolicy({sudoProfiles:true}));
+  const policy={role:'operator',terminal:true,sudoProfiles:true,profileJobs:true,profiles};
+  const b=await createAdminBackend(root,policy,{runner:async(exe,args,opts)=>{
+    calls.push({exe,args,opts});
+    return {code:0,signal:null,stdout:'fixture',stderr:''};
+  }});
+  t.after(()=>b.close());
+  const call=async(n,a={})=>parse(await b.execute(n,a));
+  const deny=async(n,a={})=>assert.equal((await b.execute(n,a)).isError,true,n);
+  const ordinary={executable:process.execPath,args:profiles[0].args,sudo:false};
+  const elevated={executable:'/usr/bin/id',args:['-u'],sudo:true};
+  assert.equal((await call('terminal_commands')).commands.length,2);
+  assert.equal((await call('terminal_execute',ordinary)).sudo,false);
+  assert.equal((await call('terminal_execute',elevated)).sudo,true);
+  assert.deepEqual(calls[0].args,ordinary.args);
+  assert.equal(calls[1].exe,'/usr/bin/sudo');
+  assert.deepEqual(calls[1].args,['-n','-k','--','/usr/bin/id','-u']);
+  await deny('terminal_execute',{...elevated,args:['-g']});
+  await deny('terminal_execute',{...elevated,sudo:false});
+  await deny('terminal_execute',{...ordinary,sudo:true});
+  await deny('terminal_execute',{...elevated,password:'invalid-fixture'});
+  await deny('run_profile',{profile:'elevated'});
+  await deny('start_profile_job',{profile:'elevated'});
+  assert.equal(calls.length,2);
+  assert.deepEqual((await call('command_profiles')).profiles,['ordinary']);
+  const actual=await createAdminBackend(root,{role:'operator',terminal:true,profiles:[profiles[0]]});
+  t.after(()=>actual.close());
+  const result=parse(await actual.execute('terminal_execute',ordinary));
+  assert.equal(result.code,0);assert.equal(result.stdout.trim(),'terminal-fixture');
+  const viewer=await createAdminBackend(root,{...policy,role:'viewer'});
+  t.after(()=>viewer.close());
+  assert.equal(viewer.tools.some(x=>x.name==='terminal_execute'),false);
+  const disabled=await createAdminBackend(root,{role:'operator',profiles:[profiles[0]]});
+  t.after(()=>disabled.close());
+  assert.equal(disabled.tools.some(x=>x.name==='terminal_execute'),false);
+});
