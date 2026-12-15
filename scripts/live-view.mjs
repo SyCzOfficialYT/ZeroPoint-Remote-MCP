@@ -28,16 +28,25 @@ export async function assertLiveCapabilities(client,device,desktop){
     check(t?.annotations?.readOnlyHint===true&&t?.annotations?.destructiveHint===false,'Read-only monitor tool unavailable');
   }
 }
-const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZeroPoint Live</title><style>body{background:#0b111c;color:#e5e7eb;font:16px system-ui;margin:32px}h1{font-size:24px}#state{color:#93c5fd}section{border:1px solid #293446;padding:20px;border-radius:12px;margin:16px 0}img{max-width:100%;height:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}#frame[hidden]{display:none}</style><h1>ZeroPoint Live</h1><p id="state">Connecting...</p><section><h2>Telemetry</h2><pre id="metrics"></pre></section><section id="frame" hidden><h2>Desktop preview</h2><img id="image" alt="Latest authorized desktop snapshot"></section><script>let last=null;async function refresh(){try{const r=await fetch("/state",{cache:"no-store"});if(!r.ok)throw Error();const v=await r.json();document.getElementById("state").textContent=v.error?"Offline / stale: "+v.error:"Last sample: "+v.time;document.getElementById("metrics").textContent=JSON.stringify(v.metrics,null,2);if(v.desktop&&v.time!==last){const f=await fetch("/frame.png",{cache:"no-store"});if(f.ok){const img=document.getElementById("image"),old=img.src;img.src=URL.createObjectURL(await f.blob());if(old.startsWith("blob:"))URL.revokeObjectURL(old);document.getElementById("frame").hidden=false;last=v.time;}}}catch{document.getElementById("state").textContent="Connection unavailable";}finally{setTimeout(refresh,2000);}}refresh();</script></html>';
+const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZeroPoint Live</title><style>body{background:#0b111c;color:#e5e7eb;font:16px system-ui;margin:32px}h1{font-size:24px}#state{color:#93c5fd}section{border:1px solid #293446;padding:20px;border-radius:12px;margin:16px 0}img{max-width:100%;height:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}#frame[hidden]{display:none}</style><h1>ZeroPoint Live</h1><p id="state">Connecting...</p><section><h2>Telemetry</h2><pre id="metrics"></pre></section><section id="frame" hidden><h2>Desktop preview</h2><img id="image" alt="Latest authorized desktop snapshot"></section><script>const stream=new EventSource("/stream");stream.onmessage=e=>{const v=JSON.parse(e.data);document.getElementById("state").textContent=v.error?"Offline / stale: "+v.error:"Last sample: "+v.time;document.getElementById("metrics").textContent=JSON.stringify(v.metrics,null,2);const f=document.getElementById("frame"),img=document.getElementById("image");if(v.desktop&&v.image){img.src="data:image/png;base64,"+v.image;f.hidden=false}else{img.removeAttribute("src");f.hidden=true}};stream.onerror=()=>{document.getElementById("state").textContent="Connection unavailable; reconnecting";document.getElementById("image").removeAttribute("src");document.getElementById("frame").hidden=true};window.addEventListener("pagehide",()=>stream.close());</script></html>';
 export async function startLiveView({client,device,desktop=false,password,port=18970}){
   check(typeof password==='string'&&password.length>=20&&password.length<=256,'Set a strong local viewer password');
   check(Number.isInteger(port)&&port>=1024&&port<=65535,'Invalid local port');
   await assertLiveCapabilities(client,device,desktop);
   let frame=null,error='Waiting for first sample',stopped=false,timer;
+  const subscribers=new Set();
+  function broadcast(){
+    const payload={time:frame?.time??null,metrics:frame?.metrics??null,error,desktop:!!frame?.image,image:frame?.image?.toString('base64')??null};
+    const msg='data: '+JSON.stringify(payload)+'\n\n';
+    for(const res of subscribers){
+      if(res.destroyed||res.writableLength>8*1024*1024){subscribers.delete(res);res.destroy();continue}
+      res.write(msg);
+    }
+  }
   async function poll(){
-    try{frame=await collectLiveFrame(client,device,{desktop});error=null}
+    try{frame=await collectLiveFrame(client,device,{desktop:desktop&&subscribers.size>0});error=null}
     catch{error='MCP sample unavailable';frame=null}
-    finally{if(!stopped)timer=setTimeout(poll,2000)}
+    finally{if(!stopped){broadcast();timer=setTimeout(poll,1000)}}
   }
   const expected=Buffer.from('Basic '+Buffer.from('viewer:'+password).toString('base64'));
   const server=http.createServer((req,res)=>{
@@ -45,17 +54,24 @@ export async function startLiveView({client,device,desktop=false,password,port=1
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
     if(req.headers.host!=='127.0.0.1:'+port||req.method!=='GET'||(req.headers.origin&&req.headers.origin!=='http://127.0.0.1:'+port)){res.writeHead(403);return res.end()}
     if(supplied.length!==expected.length||!timingSafeEqual(supplied,expected)){res.writeHead(401,{'WWW-Authenticate':'Basic realm="ZeroPoint local viewer"'});return res.end()}
     if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(page)}
+    if(req.url==='/stream'){
+      if(subscribers.size>=4){res.writeHead(429);return res.end()}
+      res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'keep-alive','X-Accel-Buffering':'no'});
+      res.flushHeaders();res.write(': connected\n\n');subscribers.add(res);
+      res.on('close',()=>{subscribers.delete(res);if(!subscribers.size&&frame)frame.image=null});
+      return;
+    }
     if(req.url==='/state'){res.writeHead(200,{'Content-Type':'application/json'});return res.end(JSON.stringify({time:frame?.time??null,metrics:frame?.metrics??null,error,desktop:!!frame?.image}))}
     if(req.url==='/frame.png'&&frame?.image){res.writeHead(200,{'Content-Type':'image/png'});return res.end(frame.image)}
     res.writeHead(404);res.end();
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve)});
   void poll();
-  return {close(){stopped=true;clearTimeout(timer);frame=null;server.close();server.closeAllConnections?.()}};
+  return {close(){stopped=true;clearTimeout(timer);frame=null;for(const res of subscribers)res.destroy();subscribers.clear();server.close();server.closeAllConnections?.()}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   let client,view;

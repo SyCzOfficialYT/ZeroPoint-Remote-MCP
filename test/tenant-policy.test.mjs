@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {parseEnv} from 'node:util';
+import {planTenantPolicy} from '../scripts/tenant-policy.mjs';
+test('tenant policy dry run and apply preserve credentials, reject overlap',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'zp-tenants-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const gateway=join(dir,'gateway.env'),p=join(dir,'tenants.json'),original='ZP_OAUTH_OWNER_SUB=owner\nOTHER=fixture\n';
+ await writeFile(gateway,original,{mode:0o600});
+ const a={id:'one',devices:['dev-one'],members:[{subject:'alice',role:'operator'}]};
+ await writeFile(p,JSON.stringify([a]));
+ assert.equal((await planTenantPolicy(gateway,p)).applied,false);assert.equal(await readFile(gateway,'utf8'),original);
+ const r=await planTenantPolicy(gateway,p,{apply:true});assert.equal(r.applied,true);
+ assert.equal(await readFile(r.backup,'utf8'),original);
+ const current=await readFile(gateway,'utf8');assert.equal(parseEnv(current).OTHER,'fixture');
+ await writeFile(p,JSON.stringify([a,{id:'two',devices:['dev-one'],members:[{subject:'bob',role:'viewer'}]}]));
+ await assert.rejects(planTenantPolicy(gateway,p,{apply:true}));assert.equal(await readFile(gateway,'utf8'),current);
+});
