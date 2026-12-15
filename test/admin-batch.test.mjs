@@ -296,3 +296,50 @@ test('Terminal: exact argv, explicit sudo policy and no password forwarding',{sk
   t.after(()=>disabled.close());
   assert.equal(disabled.tools.some(x=>x.name==='terminal_execute'),false);
 });
+
+test('P075 disk-backed artifact transfer exceeds legacy 4 MiB limit and verifies bytes',async t=>{
+  const root=await fixture(t),b=await createAdminBackend(root,{role:'operator'});
+  t.after(()=>b.close());
+  const call=async(n,a={})=>parse(await b.execute(n,a));
+  const deny=async(n,a={})=>assert.equal((await b.execute(n,a)).isError,true,n);
+  const bytes=Buffer.alloc(5*1024*1024+17,137);bytes[bytes.length-1]=61;
+  const u=await call('stream_upload_begin',{filename:'large.bin',bytes:bytes.length,sha256:sha(bytes)});
+  await deny('stream_upload_chunk',{id:u.id,offset:1,base64:'YQ=='});
+  await deny('stream_upload_finish',{id:u.id});
+  for(let offset=0;offset<bytes.length;offset+=u.chunkBytes){
+    const chunk=bytes.subarray(offset,offset+u.chunkBytes);
+    assert.equal((await call('stream_upload_chunk',{id:u.id,offset,base64:chunk.toString('base64')})).nextOffset,offset+chunk.length);
+  }
+  assert.equal((await call('stream_upload_finish',{id:u.id})).verified,true);
+  assert.deepEqual(await readFile(join(root,'large.bin')),bytes);
+  await deny('stream_upload_begin',{filename:'large.bin',bytes:0,sha256:sha('')});
+  await deny('stream_upload_begin',{filename:'../bad.bin',bytes:0,sha256:sha('')});
+  await deny('stream_upload_begin',{filename:'huge.bin',bytes:128*1024*1024+1,sha256:sha('')});
+  const d=await call('stream_download_begin',{filename:'large.bin'});
+  assert.equal(d.sha256,sha(bytes));
+  const out=[];let offset=0;
+  while(offset<d.bytes){
+    const r=await call('stream_download_chunk',{id:d.id,offset});
+    out.push(Buffer.from(r.base64,'base64'));offset=r.nextOffset;
+    assert.equal(r.eof,offset===d.bytes);
+  }
+  assert.deepEqual(Buffer.concat(out),bytes);
+  await deny('stream_download_chunk',{id:d.id,offset});
+  const bad=await call('stream_upload_begin',{filename:'bad.bin',bytes:1,sha256:sha('b')});
+  await call('stream_upload_chunk',{id:bad.id,offset:0,base64:'YQ=='});
+  await deny('stream_upload_finish',{id:bad.id});
+  await assert.rejects(readFile(join(root,'bad.bin')),e=>e.code==='ENOENT');
+  const cancel=await call('stream_upload_begin',{filename:'cancel.bin',bytes:0,sha256:sha('')});
+  await call('stream_upload_cancel',{id:cancel.id});
+  await assert.rejects(readFile(join(root,'cancel.bin')),e=>e.code==='ENOENT');
+  const changing=await call('stream_download_begin',{filename:'large.bin'});
+  await writeFile(join(root,'large.bin'),'changed');
+  await deny('stream_download_chunk',{id:changing.id,offset:0});
+  const empty=await call('stream_upload_begin',{filename:'empty.bin',bytes:0,sha256:sha('')});
+  await call('stream_upload_finish',{id:empty.id});
+  const emptyRead=await call('stream_download_begin',{filename:'empty.bin'});
+  assert.equal((await call('stream_download_chunk',{id:emptyRead.id,offset:0})).eof,true);
+  const viewer=await createAdminBackend(root);t.after(()=>viewer.close());
+  assert.equal(viewer.tools.some(x=>x.name==='stream_upload_begin'),false);
+  assert.equal(viewer.tools.some(x=>x.name==='stream_download_begin'),true);
+});
