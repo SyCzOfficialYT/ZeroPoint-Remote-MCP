@@ -363,3 +363,32 @@ test('P075 large transfer client streams real artifacts across distinct local ba
   assert.equal((await transferLargeFile(client,{source:'source',target:'target',filename:'empty.bin'})).bytes,0);
   assert.equal((await readFile(join(b,'empty.bin'))).length,0);
 });
+
+test('Native interactive job input, EOF and larger bounded build logs',{skip:process.platform!=='linux'},async t=>{
+  const root=await fixture(t);
+  const profiles=[
+    {id:'echo',executable:process.execPath,args:['-e','process.stdin.pipe(process.stdout)'],interactive:true,timeoutMs:5000},
+    {id:'log',executable:process.execPath,args:['-e','process.stdout.write("x".repeat(300000))'],maxOutputBytes:512*1024,timeoutMs:5000}
+  ];
+  const b=await createAdminBackend(root,{role:'operator',profileJobs:true,profiles});
+  t.after(()=>b.close());
+  const call=async(n,a={})=>parse(await b.execute(n,a));
+  const deny=async(n,a={})=>assert.equal((await b.execute(n,a)).isError,true,n);
+  const until=async(id,p)=>{for(let i=0;i<200;i++){const r=await call('read_profile_job',{id});if(p(r))return r;await new Promise(r=>setTimeout(r,25))}assert.fail('Job did not finish')};
+  const e=await call('start_profile_job',{profile:'echo'});
+  assert.equal(e.interactive,true);
+  await call('write_profile_job',{id:e.id,text:'hello\n'});
+  const input=await call('write_profile_job',{id:e.id,text:'world',close_stdin:true});
+  assert.equal(input.stdinClosed,true);
+  await deny('write_profile_job',{id:e.id,text:'late'});
+  assert.equal((await until(e.id,r=>r.state==='succeeded')).output,'hello\nworld');
+  const log=await call('start_profile_job',{profile:'log'});
+  await deny('write_profile_job',{id:log.id,text:'no'});
+  const finished=await until(log.id,r=>r.state==='succeeded');
+  assert.equal(finished.bytes,300000);
+  let offset=0,bytes=0;
+  while(offset<finished.bytes){const page=await call('read_profile_job',{id:log.id,offset});bytes+=Buffer.from(page.base64,'base64').length;offset=page.nextOffset}
+  assert.equal(bytes,300000);
+  assert.throws(()=>normalizePolicy({terminal:true,sudoProfiles:true,profiles:[{...profiles[0],sudo:true}]}));
+  assert.throws(()=>normalizePolicy({profiles:[{...profiles[1],maxOutputBytes:99999999}]}));
+});
