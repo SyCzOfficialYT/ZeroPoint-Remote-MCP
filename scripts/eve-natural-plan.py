@@ -42,7 +42,7 @@ def validate_proposal(raw,catalog):
     return plan
 
 def local_model(prompt):
-    endpoint="http://127.0.0.1:18770/v1/chat/completions"
+    endpoint="http://127.0.0.1:18777/v1/chat/completions"
     body={"model":"qwen3:8b","stream":True,"max_tokens":256,"messages":[{"role":"system","content":"Return only a JSON object with steps. Never invent tools or arguments. /no_think"},{"role":"user","content":prompt}]}
     req=urllib.request.Request(endpoint,data=json.dumps(body).encode(),headers={"Content-Type":"application/json","Accept":"text/event-stream"})
     start=time.monotonic();parts=[];done=False
