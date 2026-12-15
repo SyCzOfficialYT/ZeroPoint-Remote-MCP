@@ -20,6 +20,9 @@ def validate(steps):
         elif kind=="application":
             if set(s)-{"kind","device","adapter","script","timeout_ms"} or not {"kind","device","adapter","script"}<=set(s) or not isinstance(s["adapter"],str) or not NAME.fullmatch(s["adapter"]) or not isinstance(s["script"],str) or not 1<=len(s["script"])<=512:raise ValueError("Invalid application")
             if "timeout_ms" in s and (type(s["timeout_ms"]) is not int or not 1000<=s["timeout_ms"]<=86400000):raise ValueError("Invalid timeout")
+        elif kind=="artifact":
+            if set(s)!={"kind","device","filename","sha256","bytes"} or not isinstance(s["filename"],str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}",s["filename"]) or not isinstance(s["sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",s["sha256"]) or type(s["bytes"]) is not int or not 1<=s["bytes"]<=4*1024*1024:
+                raise ValueError("Invalid expected artifact")
         elif kind=="check":
             if set(s)!={"kind","tool","arguments","field","equals"} or not isinstance(s["tool"],str) or not TOOL.fullmatch(s["tool"]) or not isinstance(s["arguments"],dict):raise ValueError("Invalid check")
             if not isinstance(s["field"],list) or not 1<=len(s["field"])<=8 or not all(isinstance(k,str) and 1<=len(k)<=80 for k in s["field"]):raise ValueError("Invalid result field")
@@ -52,6 +55,8 @@ def preflight(steps,catalog):
         kind=step["kind"]
         if kind=="check":
             required=[(step["tool"],True)]
+        elif kind=="artifact":
+            required=[(step["device"]+"__binary_info",True)]
         elif kind=="profile":
             required=[(step["device"]+"__start_profile_job",False),(step["device"]+"__read_profile_job",True)]
         else:
@@ -83,8 +88,10 @@ def advance(target,linked,checkpoint,executor=None,readonly=None,catalog=None):
     if not linked and catalog is not None:
         try:preflight(steps,catalog())
         except Exception:return outcome("review_required","Werkzeugvorprüfung fehlgeschlagen; nichts gestartet.")
-    def done():
-        next_state={"digest":digest,"index":i+1,"phase":"ready"}
+    evidence=state.get("evidence",[])
+    if not isinstance(evidence,list) or len(evidence)>i or len(encode(evidence))>8192:raise ValueError("Invalid evidence")
+    def done(proof=None):
+        next_state={"digest":digest,"index":i+1,"phase":"ready","evidence":evidence+([{"step":i+1,**proof}] if proof else [])}
         return ("verified" if i+1==len(steps) else "waiting",f"ZeroPoint-Workflow: {i+1}/{len(steps)} bestätigt.",encode(next_state))
     if phase=="polling":
         job=state.get("job")
@@ -99,30 +106,35 @@ def advance(target,linked,checkpoint,executor=None,readonly=None,catalog=None):
         if v.get("id")!=job or (kind=="profile" and v.get("profile")!=s["profile"]):raise ValueError("Receipt identity mismatch")
         if v.get("state") in ("running","cancelling","stopping"):return outcome("waiting",f"Schritt {i+1} läuft.")
         if (kind=="profile" and v.get("state")=="succeeded" and type(v.get("exitCode")) is int and v["exitCode"]==0) or (kind=="application" and v.get("state")=="exited" and type(v.get("code")) is int and v["code"]==0):
-            return done()
+            return done({"kind":kind,"job":job,"exitCode":0})
         return outcome("review_required",f"Schritt {i+1} nicht erfolgreich beendet.")
-    if kind=="check":name=s["tool"];args=s["arguments"]
+    if kind=="artifact":name=s["device"]+"__binary_info";args={"filename":s["filename"]}
+    elif kind=="check":name=s["tool"];args=s["arguments"]
     elif kind=="profile":name=s["device"]+"__start_profile_job";args={"profile":s["profile"]}
     else:name=s["device"]+"__application_script_start";args={k:s[k] for k in ("adapter","script","timeout_ms") if k in s}
-    dispatch={"digest":digest,"index":i,"phase":"dispatching"}
+    dispatch={"digest":digest,"index":i,"phase":"dispatching","evidence":evidence}
     checkpoint(encode(dispatch),f"ZeroPoint-Workflow: Schritt {i+1}/{len(steps)} wird aufgerufen.")
     try:
-        r=(readonly if kind=="check" else executor)([{"name":name,"arguments":args}])
+        r=(readonly if kind in ("check","artifact") else executor)([{"name":name,"arguments":args}])
         v,row=result_value(r,name)
     except Exception:
         return outcome("review_required","Aufruf nicht bestätigt; kein automatischer Neustart.",dispatch)
+    if kind=="artifact":
+        if r.get("success") is True and row.get("ok") is True and v.get("filename")==s["filename"] and type(v.get("bytes")) is int and v["bytes"]==s["bytes"] and v.get("sha256")==s["sha256"]:
+            return done({"kind":"artifact","filename":s["filename"],"sha256":v["sha256"],"bytes":v["bytes"]})
+        return outcome("review_required","Artefaktgröße oder SHA-256 stimmt nicht überein.",dispatch)
     if kind=="check":
         try:
             actual=v
             for key in s["field"]:actual=actual[key]
-            if r.get("success") is True and row.get("ok") is True and type(actual)==type(s["equals"]) and actual==s["equals"]:return done()
+            if r.get("success") is True and row.get("ok") is True and type(actual)==type(s["equals"]) and actual==s["equals"]:return done({"kind":"check","tool":name,"matched":True})
         except (KeyError,TypeError):pass
         return outcome("review_required",f"Prüfbedingung in Schritt {i+1} nicht erfüllt.",dispatch)
     job=v.get("id")
     valid= isinstance(job,str) and (PROFILE_ID if kind=="profile" else NATIVE_ID).fullmatch(job)
     if not valid or (kind=="profile" and v.get("profile")!=s["profile"]):
         return outcome("review_required","Keine passende Job-ID bestätigt.",dispatch)
-    receipt={"digest":digest,"index":i,"phase":"polling","job":job}
+    receipt={"digest":digest,"index":i,"phase":"polling","job":job,"evidence":evidence}
     if row.get("ok") is not True:
         return outcome("review_required","Start nicht erfolgreich bestätigt.",receipt)
     return outcome("waiting",f"Schritt {i+1} gestartet; Ergebnisabfrage über Job-ID.",receipt)

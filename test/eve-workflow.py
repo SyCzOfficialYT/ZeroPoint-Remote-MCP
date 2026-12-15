@@ -31,3 +31,15 @@ assert m.advance(target,"",save,run,read,catalog=lambda:[])[0]=="review_required
 assert len(calls)==before
 m.preflight(steps,[{"name":"fixture__start_profile_job","readOnly":False},{"name":"fixture__read_profile_job","readOnly":True},{"name":"fixture__status","readOnly":True}])
 print("[PASS] Whole-workflow permission preflight rejects missing tools before first dispatch")
+
+import hashlib
+data=b"artifact fixture"
+a={"kind":"artifact","device":"fixture","filename":"result.bin","bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+target=m.validate([a])
+def artifact(plan):
+ assert plan==[{"name":"fixture__binary_info","arguments":{"filename":"result.bin"}}]
+ return response(plan[0]["name"],{"filename":"result.bin","bytes":len(data),"sha256":a["sha256"]})
+s,d,l=m.advance(target,"",save,run,artifact)
+assert s=="verified" and json.loads(l)["evidence"][0]["sha256"]==a["sha256"]
+assert m.advance(target,"",save,run,lambda p:response(p[0]["name"],{"filename":"result.bin","bytes":len(data),"sha256":"0"*64}))[0]=="review_required"
+print("[PASS] Artifact size and SHA-256 verification; mismatches stop workflow")
