@@ -392,3 +392,40 @@ test('Native interactive job input, EOF and larger bounded build logs',{skip:pro
   assert.throws(()=>normalizePolicy({terminal:true,sudoProfiles:true,profiles:[{...profiles[0],sudo:true}]}));
   assert.throws(()=>normalizePolicy({profiles:[{...profiles[1],maxOutputBytes:99999999}]}));
 });
+
+test('Private persistent job metadata recovers completed and interrupted jobs without replay',{skip:process.platform!=='linux'},async t=>{
+  const {mkdir}=await import('node:fs/promises');
+  const state=await fixture(t),root=join(state,'workspace'),historyPath=join(state,'history.json');
+  await mkdir(root,{mode:0o700});
+  const profile={id:'fixture',executable:process.execPath,args:['-e','console.log("not-persisted")'],timeoutMs:5000};
+  const policy={role:'operator',profileJobs:true,jobHistory:true,profiles:[profile]};
+  await assert.rejects(createAdminBackend(root,policy,{historyPath:join(root,'history.json')}));
+  const b=await createAdminBackend(root,policy,{historyPath});
+  t.after(()=>b.close());
+  const call=async(n,a={})=>parse(await b.execute(n,a));
+  const job=await call('start_profile_job',{profile:'fixture'});
+  let saved;
+  for(let i=0;i<200;i++){
+    saved=JSON.parse(await readFile(historyPath,'utf8'));
+    if(saved.jobs[0]?.state==='succeeded')break;
+    await new Promise(r=>setTimeout(r,25));
+  }
+  assert.equal(saved.jobs[0].state,'succeeded');
+  assert.equal(saved.jobs[0].id,job.id);
+  assert.equal(JSON.stringify(saved).includes('not-persisted'),false);
+  assert.equal((await call('list_profile_jobs')).historyEnabled,true);
+  await b.close();
+  const interrupted={...saved.jobs[0],id:'f'.repeat(32),state:'running',finishedAt:null,exitCode:null};
+  await writeFile(historyPath,JSON.stringify({version:1,jobs:[saved.jobs[0],interrupted]}));
+  const restored=await createAdminBackend(root,policy,{historyPath});
+  t.after(()=>restored.close());
+  const list=parse(await restored.execute('list_profile_jobs',{}));
+  assert.equal(list.jobs.length,2);
+  assert.equal(list.jobs[0].state,'succeeded');
+  assert.equal(list.jobs[1].state,'interrupted');
+  assert.equal(list.jobs[1].recovered,true);
+  assert.equal(list.jobs[0].previousBytes,saved.jobs[0].bytes);
+  const old=parse(await restored.execute('read_profile_job',{id:job.id}));
+  assert.equal(old.output,'');assert.equal(old.outputPersisted,false);
+  assert.equal(JSON.parse(await readFile(historyPath,'utf8')).jobs[1].state,'interrupted');
+});
