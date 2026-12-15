@@ -478,3 +478,16 @@ test('tenant access isolates discovery and invocation, preserves global owner an
  assert.throws(()=>createAccessPolicy(undefined,'owner',JSON.stringify([...t,{id:'duplicate',devices:['bob-pc'],members:[{subject:'other',role:'operator'}]}])));
  assert.throws(()=>createAccessPolicy(JSON.stringify([{subject:'legacy',tools:['bob-pc__read_file']}]),'owner',JSON.stringify(t)));
 });
+
+test('desktop extended adapters dispatch bounded Linux controls and release the drag button',async t=>{
+ if(process.platform!=='linux'){t.skip('Linux mock');return;}
+ const root=await fixture(t),calls=[];
+ const b=await createAdminBackend(root,{role:'operator',desktop:true},{runner:async(exe,args,opts)=>{calls.push([exe,args]);return {code:0,stdout:opts.binary?png:'fixture',stderr:''}}});
+ t.after(()=>b.close());
+ const f=parse(await b.execute('desktop_frame_info',{}));assert.equal(f.width,1);assert.equal(f.height,1);
+ assert.equal(parse(await b.execute('desktop_drag',{x:1,y:2,to_x:3,to_y:4})).code,0);
+ assert.ok(calls.some(([exe,args])=>exe==='xdotool'&&args[0]==='mouseup'));
+ assert.equal(parse(await b.execute('desktop_scroll',{steps:-2})).code,0);
+ assert.equal(parse(await b.execute('desktop_key_chord',{keys:['Control_L','c']})).code,0);
+ assert.equal((await b.execute('desktop_key_chord',{keys:['unsupported']})).isError,true);
+});

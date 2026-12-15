@@ -147,7 +147,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     }finally{sampling=false}
   }
   await sample();const interval=setInterval(()=>void sample().catch(()=>{}),5000);interval.unref();
-  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.2',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',unrestrictedTerminal:operator&&policy.terminal&&policy.unrestrictedTerminal&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:policy.unrestrictedTerminal?'local account and OS-authorized sudo; unrestricted terminal is not a sandbox':'local account, dedicated workspace; no OS privilege granted'}));
+  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.3',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',unrestrictedTerminal:operator&&policy.terminal&&policy.unrestrictedTerminal&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:policy.unrestrictedTerminal?'local account and OS-authorized sudo; unrestricted terminal is not a sandbox':'local account, dedicated workspace; no OS privilege granted'}));
   add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),()=>history.at(-1));
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
   if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
@@ -404,8 +404,17 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     // Visible interactive desktop only; no permission escalation.
     const win=platform()==='win32',wayland=!!process.env.WAYLAND_DISPLAY&&!options.runner;
     const kde=wayland&&/kde|plasma/i.test(process.env.XDG_CURRENT_DESKTOP??'');
+    const linuxKeys={Escape:1,Return:28,Tab:15,Up:103,Down:108,Left:105,Right:106,Home:102,End:107,Page_Up:104,Page_Down:109,BackSpace:14,Delete:111,space:57,Control_L:29,Alt_L:56,Shift_L:42,Super_L:125,a:30,c:46,v:47,x:45,z:44,s:31,f:33};
+    const buttonCodes=[0,2,1];
+    const success=r=>{check(r.code===0,'Desktop operation failed');return r;};
+    async function mouseMove(x,y){return success(await run(wayland?'ydotool':'xdotool',wayland?['mousemove','--absolute','-x',String(x),'-y',String(y)]:['mousemove',String(x),String(y)],{desktop:true}));}
+    async function linuxKeyChord(keys){
+      check(keys.every(k=>Object.hasOwn(linuxKeys,k))&&new Set(keys).size===keys.length,'Unsupported key chord');
+      if(wayland)return success(await run('ydotool',['key',...keys.map(k=>linuxKeys[k]+':1'),...keys.slice().reverse().map(k=>linuxKeys[k]+':0')],{desktop:true}));
+      return success(await run('xdotool',['key',keys.join('+')],{desktop:true}));
+    }
     async function windowsDesktop(action,a={}){
-      const keyMap={Escape:'{ESC}',Return:'{ENTER}',Tab:'{TAB}',Up:'{UP}',Down:'{DOWN}',Left:'{LEFT}',Right:'{RIGHT}',Home:'{HOME}',End:'{END}',Page_Up:'{PGUP}',Page_Down:'{PGDN}'};
+      const keyMap={Escape:'{ESC}',Return:'{ENTER}',Tab:'{TAB}',Up:'{UP}',Down:'{DOWN}',Left:'{LEFT}',Right:'{RIGHT}',Home:'{HOME}',End:'{END}',Page_Up:'{PGUP}',Page_Down:'{PGDN}',BackSpace:'{BACKSPACE}',Delete:'{DELETE}',space:' ',a:'a',c:'c',v:'v',x:'x',z:'z',s:'s',f:'f'};
       const encoded=Buffer.from(JSON.stringify(a),'utf8').toString('base64');
       const script=[
         "$ErrorActionPreference='Stop'",
@@ -413,16 +422,24 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
         "$a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"'))|ConvertFrom-Json",
         "if(-not [Environment]::UserInteractive){throw 'Interactive desktop required'}",
         "Add-Type -Name Mouse -Namespace ZP -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern void mouse_event(uint f,uint x,uint y,uint data,System.UIntPtr extra);'",
+        action==='clipboard_get'?"[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::Write([Windows.Forms.Clipboard]::GetText())":
+        action==='clipboard_set'?"[Windows.Forms.Clipboard]::SetText([string]$a.text);[Console]::Write('ok')":
+        action==='scroll'?"[ZP.Mouse]::mouse_event(2048,0,0,([uint32]([int64]($a.steps*120) -band 4294967295)),[UIntPtr]::Zero);[Console]::Write('ok')":
+        action==='drag'?"[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.x,[int]$a.y);[ZP.Mouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero);try{Start-Sleep -Milliseconds 100;[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.to_x,[int]$a.to_y);Start-Sleep -Milliseconds 100}finally{[ZP.Mouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)};[Console]::Write('ok')":
         action==='snapshot'?"$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$img=New-Object Drawing.Bitmap($b.Width,$b.Height);$g=[Drawing.Graphics]::FromImage($img);try{$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$m=New-Object IO.MemoryStream;try{$img.Save($m,[Drawing.Imaging.ImageFormat]::Png);[Console]::Write([Convert]::ToBase64String($m.ToArray()))}finally{$m.Dispose()}}finally{$g.Dispose();$img.Dispose()}":
         action==='move'||action==='click'?"[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.x,[int]$a.y);"+(action==='click'?"$down=@(2,32,8)[([int]$a.button)-1];[ZP.Mouse]::mouse_event($down,0,0,0,[UIntPtr]::Zero);[ZP.Mouse]::mouse_event(($down*2),0,0,0,[UIntPtr]::Zero);":"")+"[Console]::Write('ok')":
         action==='type'?"$literal=($a.text -replace '([+^%~(){}\\[\\]])','{$1}');[Windows.Forms.SendKeys]::SendWait($literal);[Console]::Write('ok')":
         "[Windows.Forms.SendKeys]::SendWait('"+keyMap[a.key]+"');[Console]::Write('ok')"
       ].join(';');
       const exe=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-      const r=await run(exe,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,outputLimit:8*1024*1024});
+      const r=await run(exe,['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,outputLimit:8*1024*1024});
       check(r.code===0,'Windows desktop operation failed');return r;
     }
-    add(descriptor('desktop_status','Report configured desktop backend and display availability without capturing the screen.'),()=>({platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true}));
+    add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
+      const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
+      const present=async p=>{try{await access(p);return true}catch{return false}};
+      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
+    });
     async function screenshot(){
       if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
       check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');
@@ -440,20 +457,48 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('desktop_click','Click coordinates on the explicitly enabled local desktop.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),async a=>{
       if(win)return windowsDesktop('click',{...a,button:a.button??1});
       if(wayland){const moved=await run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});if(moved.code!==0)return moved;return run('ydotool',['click',String([0xC0,0xC2,0xC1][(a.button??1)-1])],{desktop:true});}
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true});
+      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return success(await run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true}));
     });
-    add(descriptor('desktop_move','Move pointer in the explicitly enabled desktop.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),a=>{
+    add(descriptor('desktop_move','Move pointer in the explicitly enabled desktop.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),async a=>{
       if(win)return windowsDesktop('move',a);
-      if(wayland)return run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y)],{desktop:true});
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return mouseMove(a.x,a.y);
     });
-    add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled desktop.',{text:str(1024)},['text'],false),a=>{
+    add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled desktop.',{text:str(1024)},['text'],false),async a=>{
       if(win)return windowsDesktop('type',a);
-      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return wayland?run('wtype',['--',a.text],{desktop:true}):run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true});
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return success(await (wayland?run('ydotool',['type','--escape=0','--',a.text],{desktop:true,timeout:60000}):run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true})));
     });
     add(descriptor('desktop_key','Send one supported navigation key to the locally enabled X11 session.',{key:choice('Escape','Return','Tab','Up','Down','Left','Right','Home','End','Page_Up','Page_Down')},['key'],false),a=>{
       if(win)return windowsDesktop('key',a);
-      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return wayland?run('wtype',['-k',a.key],{desktop:true}):run('xdotool',['key',a.key],{desktop:true});
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return linuxKeyChord([a.key]);
+    });
+    add(descriptor('desktop_frame_info','Capture a desktop snapshot and return its native dimensions and fingerprint, not image content.'),async()=>{const b=await screenshot();check(b.length>=24,'Invalid PNG');return {width:b.readUInt32BE(16),height:b.readUInt32BE(20),bytes:b.length,sha256:digest(b),capturedAt:new Date().toISOString()};});
+    add(descriptor('desktop_scroll','Scroll the active desktop vertically.',{steps:integer(-20,20)},['steps'],false),async a=>{
+      if(win)return windowsDesktop('scroll',a);
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');
+      if(!a.steps)return {code:0};
+      return success(await run(wayland?'ydotool':'xdotool',wayland?['mousemove','--wheel','-y',String(a.steps)]:['click','--repeat',String(Math.abs(a.steps)),a.steps>0?'4':'5'],{desktop:true}));
+    });
+    add(descriptor('desktop_drag','Drag the left pointer button between two native pixel coordinates.',{x:integer(0,16383),y:integer(0,16383),to_x:integer(0,16383),to_y:integer(0,16383)},['x','y','to_x','to_y'],false),async a=>{
+      if(win)return windowsDesktop('drag',a);
+      check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');
+      await mouseMove(a.x,a.y);
+      const button=(down)=>run(wayland?'ydotool':'xdotool',wayland?['click',down?'0x40':'0x80']:[down?'mousedown':'mouseup','1'],{desktop:true});
+      try{success(await button(true));await new Promise(r=>setTimeout(r,100));await mouseMove(a.to_x,a.to_y);await new Promise(r=>setTimeout(r,100));}
+      finally{success(await button(false));}
+      return {code:0};
+    });
+    add(descriptor('desktop_clipboard_get','Read text from the explicitly enabled local desktop clipboard.',{},[],false),async()=>{
+      if(win)return {text:(await windowsDesktop('clipboard_get')).stdout};
+      const r=success(await run(wayland?'wl-paste':'xclip',wayland?['--no-newline','--type','text']:['-selection','clipboard','-o'],{desktop:true}));
+      return {text:r.stdout};
+    });
+    add(descriptor('desktop_clipboard_set','Replace text in the local desktop clipboard. May replace existing clipboard content.',{text:str(8192)},['text'],false),async a=>{
+      if(win)return windowsDesktop('clipboard_set',a);
+      check(wayland,'X11 clipboard write adapter unavailable; use a locally authorized application');
+      return success(await run('wl-copy',['--type','text/plain','--',a.text],{desktop:true}));
+    });
+    add(descriptor('desktop_key_chord','Send a bounded key chord on the local Linux desktop.',{keys:{type:'array',maxItems:4,items:{type:'string',maxLength:24}}},['keys'],false),async a=>{
+      check(!win,'Use Windows desktop_key for navigation; Windows chords not yet enabled');check(a.keys.length>0,'Empty chord');return linuxKeyChord(a.keys);
     });
   }
   const baseTools=base.tools.filter(t=>t.name!=='portable_info');
