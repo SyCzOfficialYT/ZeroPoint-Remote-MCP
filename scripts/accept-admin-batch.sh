@@ -52,7 +52,7 @@ if timeout --signal=TERM --kill-after=10s 180s docker run --rm --init \
   --cidfile "$work/container.cid" --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 768m --pids-limit 128 \
   --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
-  "$tag" xvfb-run -a -e /dev/stderr node --test --test-timeout=60000 test/admin-batch.test.mjs; then
+  "$tag" xvfb-run -a -e /dev/stderr -s "-screen 0 1280x1024x24 -noreset -nolisten tcp" node --test --test-timeout=60000 test/admin-batch.test.mjs; then
   echo "[PASS] Bounded runtime tests exited successfully"
 else
   status=$?
