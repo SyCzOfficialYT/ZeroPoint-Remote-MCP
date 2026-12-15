@@ -30,13 +30,13 @@ export async function executeEvePlan(client,plan,allowed,{allowWrites=false}={})
   }
   return {completed:results.length,success:results.length===plan.length&&results.every(r=>r.ok&&!r.pending),pending:results.some(r=>r.pending),results};
 }
-export async function discoverEveTools({url,token,allowed}){
+export async function discoverEveTools({url,token,allowed,includeWrites=false}){
   const endpoint=secureUrl(url,'https:');
   if(endpoint.pathname!=='/mcp'||typeof token!=='string'||token.length<32||/\s/.test(token)||!(allowed instanceof Set)||allowed.size>100||[...allowed].some(n=>!fullName.test(n)))throw Error('Invalid client configuration');
   const client=new Client({name:'zeropoint-eve-discovery',version:'0.1.0'});
   try{
     await client.connect(new StreamableHTTPClientTransport(endpoint,{requestInit:{headers:{Authorization:'Bearer '+token}}}));
-    return [...(await listEveTools(client)).values()].filter(t=>allowed.has(t.name)&&t.annotations?.readOnlyHint===true&&t.annotations?.destructiveHint===false).map(t=>({name:t.name,description:String(t.description??'').slice(0,1000),inputSchema:t.inputSchema}));
+    return [...(await listEveTools(client)).values()].filter(t=>allowed.has(t.name)&&(includeWrites||(t.annotations?.readOnlyHint===true&&t.annotations?.destructiveHint===false))).map(t=>({name:t.name,description:String(t.description??'').slice(0,1000),inputSchema:t.inputSchema,...(includeWrites?{readOnly:t.annotations?.readOnlyHint===true&&t.annotations?.destructiveHint===false}:{})}));
   }finally{await client.close().catch(()=>{})}
 }
 export async function runEvePlan({url,token,plan,allowed,allowWrites=false}){
@@ -49,7 +49,7 @@ export async function runEvePlan({url,token,plan,allowed,allowWrites=false}){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const path=process.argv[2];if(!path)throw Error('Provide a local plan JSON file');
-  if(path==='--catalog'){try{console.log(JSON.stringify(await discoverEveTools({url:process.env.ZP_EVE_MCP_URL,token:process.env.ZP_EVE_ACCESS_TOKEN,allowed:new Set(JSON.parse(process.env.ZP_EVE_ALLOWED_TOOLS??'[]'))})));}catch{console.error('Discovery failed');process.exitCode=1}}else{
+  if(path==='--catalog'||path==='--workflow-catalog'){try{console.log(JSON.stringify(await discoverEveTools({url:process.env.ZP_EVE_MCP_URL,token:process.env.ZP_EVE_ACCESS_TOKEN,allowed:new Set(JSON.parse(process.env.ZP_EVE_ALLOWED_TOOLS??'[]')),includeWrites:path==='--workflow-catalog'&&process.env.ZP_EVE_ALLOW_WRITES==='enabled'})));}catch{console.error('Discovery failed');process.exitCode=1}}else{
   let raw;if(path==='-'||path==='--readonly'){let n=0;const chunks=[];for await(const chunk of stdin){n+=chunk.length;if(n>65536)throw Error('Plan exceeds limit');chunks.push(chunk)}raw=Buffer.concat(chunks).toString('utf8')}else{const s=await lstat(path);if(!s.isFile()||s.isSymbolicLink()||s.size>65536)throw Error('Invalid plan file');raw=await readFile(path,'utf8')}
   try{
     const plan=JSON.parse(raw);

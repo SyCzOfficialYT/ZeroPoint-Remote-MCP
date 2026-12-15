@@ -103,11 +103,22 @@ def run(target, executor=None):
     return "review_required",f"ZeroPoint: {completed}/{len(plan)} Schritte beantwortet; vollständiger Erfolg nicht bestätigt. Keine automatische Wiederholung.",""
 
 def run_natural(request,planner=None,executor=None):
-    if planner is None:
-        from eve_zeropoint_natural import plan as planner
     if executor is None:
         from eve_zeropoint import execute_readonly as executor
     try:
+        if planner is None:
+            try:from eve_zeropoint_natural import plan as planner
+            except ModuleNotFoundError as e:
+                if e.name!="jsonschema":raise
+                # Keep the existing system-Python worker and isolate this dependency.
+                import subprocess
+                base=Path(__file__).resolve().parent
+                python=base/".mcp-venv/bin/python"
+                script=base/"eve_zeropoint_natural.py"
+                def planner(text):
+                    r=subprocess.run([str(python),str(script)],input=json.dumps(text),capture_output=True,text=True,timeout=150,check=True)
+                    if len(r.stdout)>65536:raise ValueError("Planner response too large")
+                    return json.loads(r.stdout)
         target=validate(planner(request))
     except Exception:
         return "review_required","ZeroPoint: kein gültiger Diagnoseplan erzeugt; nichts ausgeführt.",""

@@ -107,3 +107,9 @@ def plan(request,catalog=None,model=None):
         if not isinstance(step,dict) or set(step)!={"id","arguments"} or str(step["id"]) not in aliases:raise ValueError("Unknown tool ID")
         steps.append({"name":aliases[str(step["id"])]["name"],"arguments":step["arguments"]})
     return validate_proposal(json.dumps({"steps":steps}),catalog)
+
+if __name__=="__main__":
+    import sys
+    raw=sys.stdin.buffer.read(8193)
+    if len(raw)>8192:raise ValueError("Request too large")
+    print(json.dumps(plan(json.loads(raw)),ensure_ascii=False))
