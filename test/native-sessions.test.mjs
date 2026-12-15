@@ -15,3 +15,13 @@ test('native job stdin, output and completion',async()=>{
     assert.equal(get(await b.execute('native_job_stop',{id:long.id})).reason,'cancelled');
   }finally{b.close();}
 });
+
+test('native discovery and process inventory',async t=>{
+ const b=createNativeSessions(process.cwd());t.after(()=>b.close());
+ const c=await b.execute('native_capabilities',{});assert.notEqual(c.isError,true,JSON.stringify(c));
+ assert.equal(JSON.parse(c.content[0].text).platform,process.platform);
+ if(process.platform==='linux'){
+   const r=await b.execute('system_process_list',{limit:1});assert.notEqual(r.isError,true,JSON.stringify(r));
+   const result=JSON.parse(r.content[0].text);assert.ok(result.total>=1);assert.equal(result.processes.length,1);
+ }
+});

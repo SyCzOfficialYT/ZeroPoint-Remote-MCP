@@ -9,7 +9,7 @@ test('portable agent defaults to scoped read-only without process tools',async t
   t.after(()=>rm(root,{recursive:true,force:true}));
   await writeFile(join(root,'hello.txt'),'portable fixture');
   const b=await createPortableBackend(root);
-  assert.deepEqual(b.tools.map(t=>t.name).sort(),['portable_info','workspace_info','list_directory','get_file_info','read_file','read_text_range','read_multiple_files','search_files','search_text'].sort());
+  assert.deepEqual(b.tools.map(t=>t.name).sort(),['portable_info','workspace_info','list_directory','get_file_info','read_file','read_text_range','read_multiple_files','search_files','search_text','start_search','get_more_search_results','list_searches','stop_search','list_directory_tree'].sort());
   assert.ok(b.tools.every(x=>x.annotations.readOnlyHint));
   const info=JSON.parse((await b.execute('portable_info',{})).content[0].text);
   assert.equal(info.mode,'readonly');
@@ -21,7 +21,7 @@ test('portable agent defaults to scoped read-only without process tools',async t
   assert.equal((await b.execute('start_process',{profile:'diagnostic'})).isError,true);
   const c=await createPortableBackend(root,{mode:'write',diagnostics:true});
   t.after(()=>c.close());
-  assert.deepEqual(c.tools.map(t=>t.name).sort(),[...b.tools.map(t=>t.name),'create_directory','write_file','replace_file','copy_text_file','apply_text_edits','process_profiles','start_process','list_sessions','read_process_output','interact_with_process','terminate_process','runtime_info'].sort());
+  assert.deepEqual(c.tools.map(t=>t.name).sort(),[...b.tools.map(t=>t.name),'create_directory','write_file','replace_file','copy_text_file','apply_text_edits','append_text_file','move_text_file','process_profiles','start_process','list_sessions','read_process_output','interact_with_process','terminate_process','runtime_info'].sort());
   assert.equal((await c.execute('write_file',{path:'fixture.txt',content:'test'})).isError,undefined);
   assert.equal((await c.execute('start_process',{profile:'shell'})).isError,true);
   assert.equal((await c.execute('portable_info',{unexpected:true})).isError,true);

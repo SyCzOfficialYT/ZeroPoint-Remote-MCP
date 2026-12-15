@@ -1,6 +1,8 @@
 // P058: isolated process lifecycle, fixed diagnostic profiles; no arbitrary shell.
 import { spawn, execFile } from 'node:child_process';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join, delimiter } from 'node:path';
+import { access } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { platform, arch, uptime, totalmem, freemem } from 'node:os';
@@ -106,6 +108,8 @@ export function createNativeSessions(root){
   const catalog=[
     tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime.',{executable:str(),args:{type:'array',maxItems:32,items:str()},timeout_ms:num(1000,86400000),cwd:str()},['executable','args'],false),
     tool('native_job_list','List native jobs.',{},[],true),
+    tool('system_process_list','List system processes visible to the local account, including PID and memory where supported. No command arguments or secrets.',{offset:num(0,100000),limit:num(1,200)},[],true),
+    tool('native_capabilities','Detect available local command-line application runtimes for application scripting and automation.',{},[],true),
     tool('native_job_read','Read output by absolute byte offset; includes base64.',{id,offset:num(0,Number.MAX_SAFE_INTEGER)},['id'],true),
     tool('native_job_write','Write to job stdin or close it.',{id,text:str(16384),eof:{type:'boolean'}},['id','text'],false),
     tool('native_job_stop','Request termination of an agent-owned job.',{id},['id'],false),
@@ -120,6 +124,36 @@ export function createNativeSessions(root){
   const byName=new Map(catalog.map(t=>[t.name,t]));
   const env=Object.fromEntries(['PATH','HOME','USER','LOGNAME','SHELL','TERM','TMPDIR','TMP','TEMP','SystemRoot','ComSpec','USERPROFILE','APPDATA','LOCALAPPDATA','PATHEXT','LANG','XDG_RUNTIME_DIR'].filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
   const exec=promisify(execFile);
+  async function capabilities(){
+    const names=['blender','python','python3','node','ffmpeg','git','rg','tmux','powershell','pwsh','cmd','resolve','fuscript','krita','gimp','magick','adb'];
+    const dirs=(env.PATH??'').split(delimiter).filter(isAbsolute);
+    const suffix=process.platform==='win32'?['.exe','.cmd','.bat',''] : [''];
+    const available={};
+    for(const n of names){outer:for(const d of dirs)for(const ext of suffix){
+      const p=join(d,n+ext);try{await access(p,constants.X_OK);available[n]=p;break outer;}catch{}
+    }}
+    return {platform:process.platform,arch:process.arch,executables:available,discovery:'PATH only; absence does not imply the application is not installed',automation:'native_job_start runs explicitly selected local executable and arguments; GUI/API support depends on application and local session'};
+  }
+  async function systemProcesses(a){
+    let rows=[],source;
+    const opts={env,cwd:root,timeout:5000,maxBuffer:4*1024*1024,windowsHide:true};
+    if(process.platform==='win32'){
+      const ps=join(env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const code='Get-Process | Select-Object Id,ProcessName,CPU,WorkingSet64 | ConvertTo-Json -Compress';
+      const {stdout}=await exec(ps,['-NoProfile','-NonInteractive','-Command',code],opts);
+      const data=JSON.parse(stdout||'[]');rows=(Array.isArray(data)?data:[data]).map(p=>({pid:p.Id,name:p.ProcessName,cpuSeconds:p.CPU,memoryBytes:p.WorkingSet64}));source='Get-Process';
+    }else{
+      let stdout,android=process.platform==='android';
+      if(android){({stdout}=await exec('ps',['-A','-o','PID,PPID,RSS,NAME'],opts));}
+      else{({stdout}=await exec('ps',['-eo','pid=,ppid=,pcpu=,rss=,comm='],opts));}
+      rows=stdout.split(String.fromCharCode(10)).map(line=>line.trim()).map(line=>{
+        const x=line.split(/ +/);if(!/^[0-9]+$/.test(x[0]))return null;
+        return android?{pid:Number(x[0]),parentPid:Number(x[1]),memoryBytes:Number(x[2])*1024,name:x.slice(3).join(' ')}:{pid:Number(x[0]),parentPid:Number(x[1]),cpuPercent:Number(x[2].replace(',','.')),memoryBytes:Number(x[3])*1024,name:x.slice(4).join(' ')};
+      }).filter(Boolean);source=android?'Android ps':'POSIX ps';
+    }
+    rows.sort((a,b)=>a.pid-b.pid);const offset=a.offset??0,items=rows.slice(offset,offset+(a.limit??100));
+    return {source,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,processes:items};
+  }
   const tmux=async args=>(await exec('tmux',['-L','zeropoint','-f','/dev/null',...args],{env,cwd:root,timeout:5000,maxBuffer:256*1024})).stdout;
   const view=j=>({id:j.id,state:j.state,code:j.code,signal:j.signal,reason:j.reason,firstOffset:j.first,totalBytes:j.total,startedAt:j.startedAt});
   const active=j=>j.state==='running'||j.state==='stopping';
@@ -161,6 +195,8 @@ export function createNativeSessions(root){
       check(!closed,'Backend closed');validate(n,a);
       if(n==='native_job_start')return ok(start(a));
       if(n==='native_job_list')return ok([...jobs.values()].map(view));
+      if(n==='native_capabilities')return ok(await capabilities());
+      if(n==='system_process_list')return ok(await systemProcesses(a));
       if(n==='shared_terminal_open'){
         const name='zp-'+randomUUID().replaceAll('-','').slice(0,12);
         await tmux(['new-session','-d','-s',name,'-c',a.cwd??root,'-x','120','-y','32']);

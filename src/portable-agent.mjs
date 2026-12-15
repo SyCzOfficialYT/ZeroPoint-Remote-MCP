@@ -31,7 +31,7 @@ export async function createPortableBackend(root,{mode='readonly',diagnostics=fa
     if(processes.has(name))return processBackend.execute(name,args);
     if(nativeNames.has(name))return native.execute(name,args);
     return fail('Tool unavailable');
-  },close(){processBackend?.close();native?.close();}};
+  },close(){workspace.close?.();processBackend?.close();native?.close();}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const mode=process.env.ZP_PORTABLE_MODE??'readonly';

@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep, dirname, basename } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { TextDecoder } from 'node:util';
+import { Worker } from 'node:worker_threads';
 
 const MAX_FILE=256*1024, MAX_ENTRIES=200, MAX_VISITS=2000;
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -25,7 +26,18 @@ const readTools=[
   tool('search_files','Search relative filenames and paths literally within the workspace; bounded traversal.',{query:str},['query'],true),
   tool('search_text','Search UTF-8 file contents literally; bounded traversal and result count.',{query:str},['query'],true)
 ];
+const searchId={type:'string',pattern:'^[a-f0-9]{32}$'};
+const flag={type:'integer',minimum:0,maximum:1};
+const searchTools=[
+  tool('start_search','Start a background search of the explicit workspace. Regex runs in an isolated worker with a deadline.',{path:pathProp,pattern:str,search_type:{type:'string',enum:['files','content']},regex:flag,ignore_case:flag,extension:{type:'string',maxLength:32},context_lines:{type:'integer',minimum:0,maximum:5}},['path','pattern','search_type'],true),
+  tool('get_more_search_results','Read a page from a background search, including current state.',{id:searchId,offset:integer,length:{type:'integer',minimum:1,maximum:50}},['id'],true),
+  tool('list_searches','List retained background search jobs.',{},[],true),
+  tool('stop_search','Cancel a background search without discarding already collected matches.',{id:searchId},['id'],true),
+  tool('list_directory_tree','Recursively list a workspace directory with a depth and entry cap.',{path:pathProp,depth:{type:'integer',minimum:1,maximum:8}},['path'],true)
+];
 const writeTools=[
+  tool('move_text_file','Move a revision-checked regular workspace file to a new name without overwriting.',{path:pathProp,destination:pathProp,expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['path','destination','expected_sha256'],false),
+  tool('append_text_file','Append to a revision-checked UTF-8 file.',{path:pathProp,content:{type:'string',maxLength:MAX_FILE},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['path','content','expected_sha256'],false),
   tool('create_directory','Create one new directory inside the workspace.',{path:pathProp},['path'],false),
   tool('write_file','Create a new UTF-8 file only; never overwrite existing files.',{path:pathProp,content:{type:'string',maxLength:MAX_FILE}},['path','content'],false),
   tool('replace_file','Replace a UTF-8 file only when its current SHA-256 matches the expected revision.',{path:pathProp,content:{type:'string',maxLength:MAX_FILE},expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},['path','content','expected_sha256'],false),
@@ -47,7 +59,7 @@ function validate(schema,a){
   check(Object.keys(a).every(k=>Object.hasOwn(schema.properties,k))&&schema.required.every(k=>Object.hasOwn(a,k)),'Unexpected or missing arguments');
   for(const [k,v] of Object.entries(a)){
     const p=schema.properties[k];
-    if(p.type==='string')check(typeof v==='string'&&v.length>=(p.minLength??0)&&v.length<=(p.maxLength??MAX_FILE)&&(!p.pattern||new RegExp(p.pattern).test(v)),'Invalid '+k);
+    if(p.type==='string')check(typeof v==='string'&&v.length>=(p.minLength??0)&&v.length<=(p.maxLength??MAX_FILE)&&(!p.pattern||new RegExp(p.pattern).test(v))&&(!p.enum||p.enum.includes(v)),'Invalid '+k);
     if(p.type==='integer')check(Number.isInteger(v)&&v>=p.minimum&&v<=p.maximum,'Invalid '+k);
     if(p.type==='array'){
       check(Array.isArray(v)&&v.length>=p.minItems&&v.length<=p.maxItems,'Invalid '+k);
@@ -62,7 +74,7 @@ export async function createWorkspace(root,{writable=false}={}){
   const initial=await lstat(rootPath);
   check(initial.isDirectory()&&!initial.isSymbolicLink(),'Workspace must be a real directory');
   const canonical=await realpath(rootPath);
-  const catalog=[...readTools,...(writable?writeTools:[])];
+  const catalog=[...readTools,...searchTools,...(writable?writeTools:[])];
   const byName=new Map(catalog.map(t=>[t.name,t]));
   function inside(p){const r=relative(canonical,p);return r===''||(!isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+sep));}
   async function locate(raw,missing=false){
@@ -127,6 +139,45 @@ export async function createWorkspace(root,{writable=false}={}){
     }
     return {matches,visited,truncated:truncated||pending.length>0||matches.length>=MAX_ENTRIES||bytes>=8*1024*1024};
   }
+  const searches=new Map();
+  const searchView=j=>({id:j.id,state:j.state,count:j.results.length,visited:j.visited,truncated:j.truncated,error:j.error});
+  function finish(j,state,error=null){if(j.state!=='running')return;j.state=state;j.error=error;clearTimeout(j.timer);void j.worker.terminate();}
+  async function startSearch(a){
+    const dir=await locate(a.path);check(dir.info.isDirectory(),'Search root must be a directory');
+    check([...searches.values()].filter(j=>j.state==='running').length<2,'Search concurrency limit');
+    if(searches.size>=8){const old=[...searches.values()].find(j=>j.state!=='running');check(old,'Search history full');searches.delete(old.id);}
+    const id=randomBytes(16).toString('hex');
+    const worker=new Worker(SEARCH_WORKER,{eval:true,workerData:{root:dir.p,...a}});
+    const j={id,worker,state:'running',results:[],visited:0,truncated:false,error:null};
+    searches.set(id,j);
+    j.timer=setTimeout(()=>finish(j,'failed','Search deadline reached'),30000);j.timer.unref();
+    worker.on('message',m=>{
+      if(j.state!=='running')return;
+      if(m.match){j.results.push(m.match);if(j.results.length>=1000){j.truncated=true;finish(j,'completed');}}
+      if(m.progress!==undefined)j.visited=m.progress;
+      if(m.done){j.truncated=!!m.truncated;finish(j,'completed');}
+      if(m.error)finish(j,'failed',m.error);
+    });
+    worker.on('error',()=>finish(j,'failed','Search worker failed'));
+    worker.on('exit',()=>finish(j,'failed','Search worker exited unexpectedly'));
+    return searchView(j);
+  }
+  async function tree(a){
+    const entries=[];let truncated=false;
+    const pending=[{path:a.path,depth:0}];
+    while(pending.length&&entries.length<MAX_ENTRIES){
+      const d=pending.shift(),x=await locate(d.path);check(x.info.isDirectory(),'Not a directory');
+      for(const e of (await readdir(x.p,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+        if(e.isSymbolicLink())continue;
+        const path=d.path==='.'?e.name:d.path+'/'+e.name;
+        try{segments(path);}catch{continue;}
+        if(entries.length>=MAX_ENTRIES){truncated=true;break;}
+        entries.push({path,type:e.isDirectory()?'directory':e.isFile()?'file':'other'});
+        if(e.isDirectory()&&d.depth+1<(a.depth??2))pending.push({path,depth:d.depth+1});
+      }
+    }
+    return {entries,truncated:truncated||pending.length>0};
+  }
   let queue=Promise.resolve();
   async function dispatch(name,a){
     const t=byName.get(name);check(t,'Tool unavailable');validate(t.inputSchema,a);
@@ -149,6 +200,24 @@ export async function createWorkspace(root,{writable=false}={}){
         return {entries:entries.slice(offset,offset+MAX_ENTRIES).map(e=>({name:e.name,type:e.isDirectory()?'directory':e.isFile()?'file':'other'})),total:entries.length,nextOffset:offset+MAX_ENTRIES<entries.length?offset+MAX_ENTRIES:null};
       }
       case 'get_file_info':{const {info}=await locate(a.path);check(info.isDirectory()||(info.isFile()&&info.nlink===1),'Unsupported file type');return {path:a.path,type:info.isDirectory()?'directory':'file',bytes:info.size,modified:info.mtime.toISOString()};}
+      case 'start_search':return startSearch(a);
+      case 'list_searches':return [...searches.values()].map(searchView);
+      case 'get_more_search_results':{
+        const j=searches.get(a.id);check(j,'Unknown search');const offset=a.offset??0;
+        const results=j.results.slice(offset,offset+(a.length??20));return {...searchView(j),results,nextOffset:offset+results.length};
+      }
+      case 'stop_search':{const j=searches.get(a.id);check(j,'Unknown search');finish(j,'cancelled');return searchView(j);}
+      case 'list_directory_tree':return tree(a);
+      case 'move_text_file':{
+        const item=await read(a.path);check(item.sha256===a.expected_sha256,'Revision mismatch');
+        const src=await locate(a.path),dst=await locate(a.destination,true);check(!dst.info,'Destination already exists');
+        // Hard-link publication is exclusive. Roll back if source removal fails.
+        await link(src.p,dst.p);
+        try{const now=await lstat(src.p),dest=await lstat(dst.p);check(now.ino===src.info.ino&&now.dev===src.info.dev&&dest.ino===now.ino&&dest.dev===now.dev,'File changed');await unlink(src.p);}
+        catch(e){await unlink(dst.p).catch(()=>{});throw e;}
+        return {path:a.destination,sha256:item.sha256,bytes:item.bytes};
+      }
+      case 'append_text_file':{const x=await read(a.path);check(x.sha256===a.expected_sha256,'Revision mismatch');return save(a.path,x.content+a.content,a.expected_sha256);}
       case 'search_files':return search(a.query,false);
       case 'search_text':return search(a.query,true);
       case 'create_directory':{check(a.path!=='.','Root already exists');const {p,info}=await locate(a.path,true);check(!info,'Path already exists');await mkdir(p,{mode:0o700});return {path:a.path,created:true};}
@@ -175,5 +244,46 @@ export async function createWorkspace(root,{writable=false}={}){
   return {tools:catalog,execute(name,a){
     const task=queue.then(async()=>{try{const value=await dispatch(name,a);return name==='read_file'?{content:[{type:'text',text:'Path: '+value.path+'\nSHA-256: '+value.sha256+'\nBytes: '+value.bytes+'\n\n'+value.content}]}:ok(value);}catch(e){return fail(e.code?'Workspace operation failed: '+e.code:String(e.message));}});
     queue=task.catch(()=>{});return task;
-  }};
+  },close(){for(const j of searches.values())finish(j,'cancelled');}};
 }
+
+// Worker is deliberately separate from the MCP event loop: untrusted regex cannot block it.
+const SEARCH_WORKER=String.raw`
+const {workerData:a,parentPort:port}=require('node:worker_threads');
+const fs=require('node:fs/promises'), {constants}=require('node:fs'), path=require('node:path');
+const {TextDecoder}=require('node:util');
+const post=x=>port.postMessage(x);
+(async()=>{
+ const root=await fs.realpath(a.root),todo=[root];let visited=0,bytes=0,found=0,truncated=false;
+ const inside=p=>{const r=path.relative(root,p);return r===''||(!path.isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+path.sep));};
+ const rx=a.regex?new RegExp(a.pattern,a.ignore_case?'i':''):null;
+ const needle=a.ignore_case?a.pattern.toLowerCase():a.pattern;
+ const matches=x=>rx?rx.test(x):(a.ignore_case?x.toLowerCase():x).includes(needle);
+ const dec=new TextDecoder('utf-8',{fatal:true});
+ const emit=x=>{post({match:x});found++;};
+ while(todo.length&&visited<20000&&bytes<64*1024*1024&&found<1000){
+  const dir=todo.pop();let entries;
+  try{const st=await fs.lstat(dir);if(!st.isDirectory()||st.isSymbolicLink()||!inside(await fs.realpath(dir)))continue;entries=await fs.readdir(dir,{withFileTypes:true});}catch{continue;}
+  for(const e of entries){
+   if(++visited>20000||bytes>=64*1024*1024||found>=1000){truncated=true;break;}
+   const p=path.join(dir,e.name),rel=(a.path==='.'?'':a.path+'/')+path.relative(root,p).split(path.sep).join('/');
+   if(e.isSymbolicLink())continue;
+   if(e.isDirectory()){todo.push(p);if(a.search_type==='files'&&!a.extension&&matches(rel))emit({path:rel});continue;}
+   if(!e.isFile()||(a.extension&&!e.name.toLowerCase().endsWith(a.extension.toLowerCase())))continue;
+   if(a.search_type==='files'){if(matches(rel))emit({path:rel});continue;}
+   let f;try{
+    const st=await fs.lstat(p);if(!st.isFile()||st.nlink!==1||st.size>256*1024||!inside(await fs.realpath(p)))continue;
+    f=await fs.open(p,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+    const now=await f.stat();if(!now.isFile()||now.nlink!==1||now.ino!==st.ino||now.dev!==st.dev||now.size>256*1024)continue;
+    const buf=Buffer.alloc(256*1024+1);let used=0;
+    while(used<buf.length){const r=await f.read(buf,used,buf.length-used,null);if(!r.bytesRead)break;used+=r.bytesRead;}
+    if(used>256*1024)continue;bytes+=used;
+    const lines=dec.decode(buf.subarray(0,used)).split(/\r?\n/),ctx=a.context_lines??0;
+    for(let i=0;i<lines.length&&found<1000;i++)if(matches(lines[i]))emit({path:rel,line:i+1,text:lines[i].slice(0,512),context:lines.slice(Math.max(0,i-ctx),i+ctx+1).map(x=>x.slice(0,256))});
+   }catch{}finally{if(f)await f.close().catch(()=>{});}
+  }
+  post({progress:visited});
+ }
+ post({done:true,truncated:truncated||todo.length>0||found>=1000||bytes>=64*1024*1024});
+})().catch(e=>post({error:String(e.message).slice(0,200)}));
+`;
