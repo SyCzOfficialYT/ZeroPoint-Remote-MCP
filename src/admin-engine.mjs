@@ -144,84 +144,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const jobs=new Map();let closed=false;
   const jobView=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,error:j.error,bytes:j.bytes});
   if(operator&&policy.profileJobs&&policy.profiles.size&&platform()==='linux'){
-    const jobId=str(32,'^[a-f0-9]{32},'Return size and SHA-256 of a bounded file in the dedicated workspace.',{filename:name},['filename']),async a=>{const b=await binaryRead(a.filename);return {filename:a.filename,bytes:b.length,sha256:digest(b)}});
-  add(descriptor('download_chunk','Read a verified binary file chunk as base64.',{filename:name,offset:integer(0,MAX_BINARY),expected_sha256:sha},['filename','offset','expected_sha256']),async a=>{
-    const b=await binaryRead(a.filename);check(digest(b)===a.expected_sha256,'Revision mismatch');check(a.offset<=b.length,'Offset exceeds file');
-    const chunk=b.subarray(a.offset,a.offset+CHUNK);return {base64:chunk.toString('base64'),nextOffset:a.offset+chunk.length,eof:a.offset+chunk.length===b.length};
-  });
-  // A bounded in-memory transfer, with explicit SHA-256 and atomic create-only publication.
-  const uploads=new Map();let buffered=0;
-  function expire(){for(const [id,u] of uploads)if(Date.now()-u.touched>120000){buffered-=u.size;uploads.delete(id)}}
-  if(operator){
-    add(descriptor('copy_file','Copy a verified bounded workspace file to a new name.',{filename:name,destination:name,expected_sha256:sha},['filename','destination','expected_sha256'],false),async a=>{
-      const b=await binaryRead(a.filename);check(digest(b)===a.expected_sha256,'Revision mismatch');return publish(a.destination,b);
-    });
-    add(descriptor('edit_text','Replace exactly one literal text occurrence using a verified file revision.',{path:str(512),find:str(65536),replacement:{type:'string',maxLength:65536},expected_sha256:sha},['path','find','replacement','expected_sha256'],false),async a=>{
-      const r=await base.execute('read_multiple_files',{paths:[a.path]});check(!r.isError,'Read failed');
-      const [x]=JSON.parse(r.content[0].text);check(x.sha256===a.expected_sha256,'Revision mismatch');
-      const pos=x.content.indexOf(a.find);check(pos>=0&&x.content.indexOf(a.find,pos+1)===-1,'Expected exactly one occurrence');
-      const out=await base.execute('replace_file',{path:a.path,content:x.content.slice(0,pos)+a.replacement+x.content.slice(pos+a.find.length),expected_sha256:a.expected_sha256});
-      check(!out.isError,out.content?.[0]?.text??'Replace failed');return JSON.parse(out.content[0].text);
-    });
-    add(descriptor('upload_begin','Begin a create-only binary transfer to the dedicated workspace.',{filename:name,bytes:integer(0,MAX_BINARY),sha256:sha},['filename','bytes','sha256'],false),a=>{
-      expire();safeName(a.filename);check(uploads.size<2&&buffered+a.bytes<=MAX_BINARY*2,'Transfer capacity reached');
-      const id=randomBytes(16).toString('hex');uploads.set(id,{filename:a.filename,size:a.bytes,sha:a.sha256,buffer:Buffer.alloc(a.bytes),offset:0,touched:Date.now()});buffered+=a.bytes;return {id,chunkBytes:CHUNK};
-    });
-    const idProp=str(32,'^[a-f0-9]{32}$');
-    add(descriptor('upload_chunk','Append one ordered base64 chunk to a transfer.',{id:idProp,offset:integer(0,MAX_BINARY),base64:str(65536,'^[A-Za-z0-9+/]+={0,2}$')},['id','offset','base64'],false),a=>{
-      expire();const u=uploads.get(a.id);check(u,'Transfer unavailable');check(a.offset===u.offset,'Unexpected offset');
-      const b=Buffer.from(a.base64,'base64');check(b.toString('base64')===a.base64&&b.length<=CHUNK&&u.offset+b.length<=u.size,'Invalid chunk');
-      b.copy(u.buffer,u.offset);u.offset+=b.length;u.touched=Date.now();return {nextOffset:u.offset};
-    });
-    add(descriptor('upload_finish','Verify complete binary content and create file without overwrite.',{id:idProp},['id'],false),async a=>{
-      expire();const u=uploads.get(a.id);check(u,'Transfer unavailable');check(u.offset===u.size&&digest(u.buffer)===u.sha,'Incomplete transfer or checksum mismatch');
-      uploads.delete(a.id);buffered-=u.size;return publish(u.filename,u.buffer);
-    });
-    add(descriptor('upload_cancel','Discard an unfinished in-memory transfer.',{id:idProp},['id'],false),a=>{const u=uploads.get(a.id);check(u,'Transfer unavailable');uploads.delete(a.id);buffered-=u.size;return {cancelled:true}});
-  }
-  if(policy.containers.size){
-    add(descriptor('docker_status','Inspect state of one locally approved container.',{container:name},['container']),a=>{check(policy.containers.has(a.container),'Container not approved');return run('docker',['inspect','--format','{{json .State}}',a.container])});
-    add(descriptor('docker_logs','Read recent logs of an approved container; logs may contain sensitive data.',{container:name,lines:integer(1,200)},['container']),a=>{check(policy.containers.has(a.container),'Container not approved');return run('docker',['logs','--tail',String(a.lines??50),a.container])});
-    if(operator)add(descriptor('docker_action','Start, stop or restart an approved container.',{container:name,action:choice('start','stop','restart')},['container','action'],false),a=>{check(policy.containers.has(a.container),'Container not approved');return run('docker',[a.action,a.container])});
-  }
-  if(policy.units.size){
-    add(descriptor('service_status','Read selected properties of an approved systemd service.',{unit:name},['unit']),a=>{check(policy.units.has(a.unit),'Service not approved');return run('systemctl',['show','--no-pager','--property=Id,ActiveState,SubState,MainPID',a.unit])});
-    if(operator)add(descriptor('service_action','Start, stop or restart one approved systemd service.',{unit:name,action:choice('start','stop','restart')},['unit','action'],false),a=>{check(policy.units.has(a.unit),'Service not approved');return run('systemctl',['--no-ask-password',a.action,a.unit])});
-  }
-  if(policy.desktop&&operator&&platform()==='linux'){
-    // Visible local X11 session only; no display discovery or permission escalation.
-    async function screenshot(){
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');
-      const r=await run('import',['-window','root','-resize','1920x1080>','png:-'],{desktop:true,binary:true});
-      check(r.code===0&&Buffer.isBuffer(r.stdout)&&r.stdout.length<=MAX_BINARY&&r.stdout.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return r.stdout;
-    }
-    add(descriptor('desktop_snapshot','View the locally enabled X11 session as an MCP PNG image.'),async()=>({content:[{type:'image',mimeType:'image/png',data:(await screenshot()).toString('base64')}]}));
-    add(descriptor('desktop_capture','Capture the locally enabled X11 desktop to a new PNG in the workspace.',{filename:name},['filename'],false),async a=>{
-      check(a.filename.endsWith('.png'),'Use PNG filename');return publish(a.filename,await screenshot());
-    });
-    add(descriptor('desktop_click','Click coordinates on the explicitly enabled local X11 session.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),a=>{
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true});
-    });
-    add(descriptor('desktop_move','Move pointer in the explicitly enabled X11 session.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),a=>{
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y)],{desktop:true});
-    });
-    add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled X11 session.',{text:str(1024)},['text'],false),a=>{
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true});
-    });
-    add(descriptor('desktop_key','Send one supported navigation key to the locally enabled X11 session.',{key:choice('Escape','Return','Tab','Up','Down','Left','Right','Home','End','Page_Up','Page_Down')},['key'],false),a=>{
-      check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['key',a.key],{desktop:true});
-    });
-  }
-  const baseTools=base.tools.filter(t=>t.name!=='portable_info');
-  const baseNames=new Set(baseTools.map(t=>t.name));
-  let queue=Promise.resolve();
-  return {tools:[...baseTools,...catalog.values()],execute(n,a){
-    // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
-    queue=task.catch(()=>{});return task;
-  },close(){closed=true;clearInterval(interval);uploads.clear();for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close()}};
-}
-);
+    const jobId=str(32,'^[a-f0-9]{32}$');
     const getJob=id=>{const j=jobs.get(id);check(j,'Unknown profile job');return j};
     const active=j=>j.state==='running'||j.state==='cancelling';
     add(descriptor('start_profile_job','Start a locally configured fixed profile without blocking other tool calls. No remote command or arguments.',{profile:name},['profile'],false),a=>{
@@ -322,5 +245,5 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     // Serialize extended mutations; never replay a lost response.
     const task=queue.then(async()=>{try{if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
-  },close(){clearInterval(interval);uploads.clear();base.close()}};
+  },close(){closed=true;clearInterval(interval);uploads.clear();for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close()}};
 }
