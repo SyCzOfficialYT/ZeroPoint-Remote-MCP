@@ -117,6 +117,8 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
     tool('native_job_list','List native jobs.',{},[],true),
     tool('native_job_status','Get current state and output offsets of an existing native job.',{id},['id'],true),
     tool('system_process_list','List system processes visible to the local account, including PID and memory where supported. No command arguments or secrets.',{offset:num(0,100000),limit:num(1,200)},[],true),
+    tool('system_process_info','Inspect a locally visible process and return a creation identity for safe subsequent termination. No command arguments.',{pid:num(2,2147483647)},['pid'],true),
+    tool('system_process_terminate','Terminate one explicitly selected process as the local account. Requires its exact identity from system_process_info; no elevation or automatic process-tree kill.',{pid:num(2,2147483647),identity:str(128),force:{type:'boolean'}},['pid','identity'],false),
     tool('native_capabilities','Detect local application runtimes in PATH and supported standard installation locations.',{},[],true),
     tool('application_script_start','Start an existing workspace script through a detected built-in or locally configured application adapter. Returns a native job ID; requires the application to be installed and its scripting enabled.',{adapter:{type:'string',pattern:'^[a-z][a-z0-9_-]{0,31}$'},script:str(),timeout_ms:num(1000,86400000)},['adapter','script'],false),
     tool('native_job_read','Read output by absolute byte offset; includes base64.',{id,offset:num(0,Number.MAX_SAFE_INTEGER)},['id'],true),
@@ -177,6 +179,41 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
     }
     rows.sort((a,b)=>a.pid-b.pid);const offset=a.offset??0,items=rows.slice(offset,offset+(a.limit??100));
     return {source,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,processes:items};
+  }
+  async function processControl(a,terminate=false){
+    const opts={env,cwd:root,timeout:5000,maxBuffer:65536,windowsHide:true};
+    if(process.platform==='win32'){
+      const ps=join(env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const prefix='$ErrorActionPreference="Stop";$p=Get-Process -Id '+a.pid+';$null=$p.Handle;$id=$p.StartTime.ToUniversalTime().Ticks.ToString();';
+      if(terminate){check(a.pid!==process.pid&&a.pid!==process.ppid&&a.force===true&&/^[0-9]+$/.test(a.identity),'Windows termination requires force=true and exact identity; agent and parent are protected');
+        const code=prefix+'if($id -ne "'+a.identity+'"){throw "Process identity changed"};$p.Kill();@{pid=$p.Id;identity=$id;terminationRequested=$true}|ConvertTo-Json -Compress';
+        return JSON.parse((await exec(ps,['-NoProfile','-NonInteractive','-Command',code],opts)).stdout);}
+      return JSON.parse((await exec(ps,['-NoProfile','-NonInteractive','-Command',prefix+'@{pid=$p.Id;name=$p.ProcessName;identity=$id;memoryBytes=$p.WorkingSet64}|ConvertTo-Json -Compress'],opts)).stdout);
+    }
+    check(['linux','android'].includes(process.platform),'Process identity backend unavailable');
+    const proc=pid=>{const raw=readFileSync('/proc/'+pid+'/stat','utf8'),end=raw.lastIndexOf(')'),fields=raw.slice(end+2).trim().split(/ +/);return {pid,name:raw.slice(raw.indexOf('(')+1,end),state:fields[0],parentPid:Number(fields[1]),identity:fields[19]};};
+    const info=proc(a.pid);
+    if(!terminate)return info;
+    check(info.identity===a.identity&&/^[0-9]+$/.test(a.identity),'Process identity changed');
+    const protectedPids=new Set([1,process.pid]);let parent=process.ppid;
+    while(parent>1&&!protectedPids.has(parent)){protectedPids.add(parent);try{parent=proc(parent).parentPid;}catch{break;}}
+    check(!protectedPids.has(a.pid),'Agent and ancestor processes are protected');
+    const c=await capabilities(),python=c.executables.python3||c.executables.python;
+    check(python,'Python with pidfd support is required for race-safe termination');
+    const script=[
+      'import os,sys,signal,json',
+      'p=int(sys.argv[1]); expected=sys.argv[2]',
+      'fd=os.pidfd_open(p)',
+      'try:',
+      '    with open("/proc/"+str(p)+"/stat") as f: raw=f.read()',
+      '    actual=raw[raw.rfind(")")+2:].split()[19]',
+      '    if actual != expected: raise RuntimeError("Process identity changed")',
+      '    signal.pidfd_send_signal(fd,signal.SIGKILL if sys.argv[3]=="1" else signal.SIGTERM)',
+      '    print(json.dumps({"pid":p,"identity":actual,"terminationRequested":True}))',
+      'finally: os.close(fd)'
+    ].join(String.fromCharCode(10));
+    const result=await exec(python,['-I','-c',script,String(a.pid),a.identity,a.force?'1':'0'],opts);
+    return JSON.parse(result.stdout);
   }
   const tmux=async args=>(await exec('tmux',['-L','zeropoint','-f','/dev/null',...args],{env,cwd:root,timeout:5000,maxBuffer:256*1024})).stdout;
   let historyError=false,historyWritable=true,saveTimer=null;
@@ -268,6 +305,8 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
       if(n==='native_capabilities')return ok(await capabilities());
       if(n==='application_script_start')return ok(await applicationScript(a));
       if(n==='system_process_list')return ok(await systemProcesses(a));
+      if(n==='system_process_info')return ok(await processControl(a));
+      if(n==='system_process_terminate')return ok(await processControl(a,true));
       if(n==='shared_terminal_open'){
         const name='zp-'+randomUUID().replaceAll('-','').slice(0,12);
         await tmux(['new-session','-d','-s',name,'-c',a.cwd??root,'-x','120','-y','32']);

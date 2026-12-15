@@ -4,8 +4,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-defusedxml python3-docx python3-openpyxl \
     python3-reportlab poppler-utils fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
-COPY gateway/package.json gateway/package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+COPY --chown=node:node gateway/package.json gateway/package-lock.json ./
+RUN chmod 0644 package.json package-lock.json && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 USER node
 ENV NODE_ENV=production

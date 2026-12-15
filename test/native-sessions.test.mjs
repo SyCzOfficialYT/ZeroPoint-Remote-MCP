@@ -65,3 +65,18 @@ test('native completed job result survives agent restart without replay',async t
  const result=get(await recovered.execute('native_job_read',{id:j.id,offset:0}));
  assert.equal(result.state,'exited');assert.equal(result.recovered,true);assert.match(result.output,/persisted-output/);
 });
+
+test('native process identity rejects stale identity and terminates only the selected fixture',async t=>{
+ if(process.platform!=='linux'){t.skip('Linux pidfd reference test');return;}
+ const {spawn}=await import('node:child_process'),b=createNativeSessions(process.cwd());
+ const c=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'});
+ const ended=new Promise(r=>c.once('exit',(code,signal)=>r({code,signal})));
+ t.after(()=>{if(c.exitCode===null&&c.signalCode===null)c.kill();b.close()});
+ const p=get(await b.execute('system_process_info',{pid:c.pid}));
+ assert.equal(p.pid,c.pid);assert.match(p.identity,/^[0-9]+$/);
+ assert.equal((await b.execute('system_process_terminate',{pid:c.pid,identity:'0'})).isError,true);
+ const own=get(await b.execute('system_process_info',{pid:process.pid}));
+ assert.equal((await b.execute('system_process_terminate',{pid:process.pid,identity:own.identity})).isError,true);
+ assert.equal(get(await b.execute('system_process_terminate',{pid:c.pid,identity:p.identity})).terminationRequested,true);
+ assert.equal((await ended).signal,'SIGTERM');
+});

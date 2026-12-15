@@ -101,6 +101,81 @@ def operation(name, a):
                     if s.st_nlink == 1:
                         items.append({'filename': e.name, 'bytes': s.st_size})
         return {'documents': sorted(items, key=lambda x:x['filename'])[:200], 'truncated': len(items)>200}
+    if name == 'document_revision':
+        data = read_bytes(a['filename'], Path(a['filename']).suffix.lower())
+        return {'filename': a['filename'], 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+    if name in ('edit_docx_text', 'edit_xlsx_cell', 'select_pdf_pages'):
+        suffix = {'edit_docx_text': '.docx', 'edit_xlsx_cell': '.xlsx', 'select_pdf_pages': '.pdf'}[name]
+        filename(a['destination'], suffix)
+        require(a['destination'] != a['filename'], 'Use a new destination filename')
+        data = read_bytes(a['filename'], suffix)
+        require(hashlib.sha256(data).hexdigest() == a['expected_sha256'], 'Document revision changed')
+        if suffix != '.pdf':
+            preflight(data)
+        if name == 'edit_docx_text':
+            old, new = bounded_text(a['old_text']), bounded_text(a['new_text'])
+            require(bool(old), 'Old text must not be empty')
+            doc = Document(io.BytesIO(data))
+            paragraphs = list(doc.paragraphs)
+            seen = set()
+            def visit_table(table):
+                for row in table.rows:
+                    for cell in row.cells:
+                        if cell._tc in seen:
+                            continue
+                        seen.add(cell._tc)
+                        paragraphs.extend(cell.paragraphs)
+                        for nested in cell.tables:
+                            visit_table(nested)
+            for table in doc.tables:
+                visit_table(table)
+            count = 0
+            for paragraph in paragraphs:
+                for run in paragraph.runs:
+                    n = run.text.count(old)
+                    if n:
+                        count += n
+                        run.text = run.text.replace(old, new)
+            require(count == a['expected_replacements'], 'Unexpected replacement count; text split across runs is not supported')
+            out = io.BytesIO()
+            doc.save(out)
+            result = publish(a['destination'], suffix, out.getvalue())
+            return dict(result, replacements=count)
+        if name == 'edit_xlsx_cell':
+            wb = load_workbook(io.BytesIO(data), read_only=False, data_only=False, keep_links=False)
+            try:
+                require(len(wb.sheetnames) <= 64 and a['sheet'] in wb.sheetnames, 'Unknown sheet or too many sheets')
+                ws = wb[a['sheet']]
+                require((ws.max_row or 0) <= 10000 and (ws.max_column or 0) <= 256, 'Sheet dimensions exceed limit')
+                row, col, value = a['row'], a['column'], a['value']
+                require(type(row) is int and type(col) is int and 1 <= row <= 10000 and 1 <= col <= 256, 'Invalid cell coordinates')
+                require(value is None or type(value) in (str,int,float,bool), 'Unsupported cell type')
+                if isinstance(value, str):
+                    require(len(value.encode('utf-8')) <= 1024, 'Cell too large')
+                cell = ws.cell(row,col)
+                cell.value = value
+                if isinstance(value,str):
+                    cell.data_type = 's'
+                out = io.BytesIO()
+                wb.save(out)
+                return dict(publish(a['destination'], suffix, out.getvalue()), sheet=ws.title, cell=cell.coordinate)
+            finally:
+                wb.close()
+        first, last = a['first_page'], a['last_page']
+        require(type(first) is int and type(last) is int and 1 <= first <= last <= 10000 and last-first < 20, 'Select at most twenty consecutive PDF pages')
+        require(data.startswith(b'%PDF-'), 'Invalid PDF header')
+        with tempfile.TemporaryDirectory(prefix='zp-pdf-') as d:
+            src = Path(d)/'input.pdf'
+            src.write_bytes(data)
+            env = {'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}
+            split = subprocess.run(['/usr/bin/pdfseparate','-f',str(first),'-l',str(last),str(src),str(Path(d)/'page-%d.pdf')],capture_output=True,timeout=10,env=env)
+            pages = [Path(d)/('page-%d.pdf'%i) for i in range(first,last+1)]
+            require(split.returncode == 0 and all(p.is_file() for p in pages), 'PDF page extraction failed')
+            require(sum(p.stat().st_size for p in pages) <= 4*MAX_FILE, 'Intermediate PDF size limit exceeded')
+            target = Path(d)/'output.pdf'
+            merge = subprocess.run(['/usr/bin/pdfunite',*map(str,pages),str(target)],capture_output=True,timeout=10,env=env)
+            require(merge.returncode == 0 and target.is_file() and target.stat().st_size <= MAX_FILE, 'PDF assembly failed or exceeds limit')
+            return dict(publish(a['destination'], suffix, target.read_bytes()), pages=last-first+1)
     if name == 'create_docx':
         text = bounded_text(a['text'])
         doc = Document()
