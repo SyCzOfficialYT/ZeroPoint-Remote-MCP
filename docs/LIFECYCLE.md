@@ -28,3 +28,5 @@ The optional Python adapter `eve-work-route.py` integrates explicit ZeroPoint pl
 
 ## Natural-language ZeroPoint diagnostics
 Eve's `ZeroPoint: ...` work route discovers the current service principal's read-only MCP catalog, uses a direct route for explicit process-count requests, otherwise asks the existing local Qwen endpoint for up to eight tool calls, checks exact tool names and JSON schemas, and executes via a read-only client mode. Unknown tools, invalid parameters, malformed plans and unavailable models produce a review result without starting actions. Existing explicit fixed-profile JSON plans remain supported separately. This route does not yet generate arbitrary write operations or application workflows; a successful tool receipt is not a semantic proof that every user goal was met. Python jsonschema is required.
+
+Known telemetry, process, application and profile-list responses now produce bounded factual summaries in the Eve task detail. Unknown responses do not forward raw stdout or arbitrary JSON into task notifications.

@@ -38,6 +38,43 @@ def route(text):
         return ("zeropoint_plan",validate([{"name":"cachyos-admin__admin_info","arguments":{}},{"name":"cachyos-admin__telemetry","arguments":{}}]))
     return None
 
+def result_summary(rows):
+    """Render a bounded, factual subset of known diagnostic result schemas."""
+    parts=[]
+    def num(x):return type(x) in (int,float) and 0<=x<1e18
+    def clean(x):
+        return "".join(c for c in str(x) if c.isprintable())[:60]
+    for row in rows:
+        try:
+            if row["result"].get("isError"):continue
+            val=json.loads(row["result"]["content"][0]["text"])
+            suffix=row["name"].split("__",1)[1]
+            if not isinstance(val,dict):continue
+            if suffix=="telemetry":
+                total,free=val.get("memoryTotal"),val.get("memoryFree")
+                if num(total) and num(free) and free<=total and total>0:
+                    parts.append(f"RAM: {free/2**30:.2f} GiB frei / {total/2**30:.2f} GiB gesamt")
+                cpu=val.get("cpuPercent")
+                if num(cpu) and cpu<=100:parts.append(f"CPU: {cpu:.1f} %")
+                disk=val.get("disk")
+                if isinstance(disk,dict):
+                    a,t=disk.get("availableBytes"),disk.get("totalBytes")
+                    if num(a) and num(t) and a<=t and t>0:parts.append(f"Dateisystem: {a/2**30:.2f} GiB frei / {t/2**30:.2f} GiB")
+            elif suffix=="system_process_list":
+                processes=val.get("processes")
+                if isinstance(processes,list):
+                    names=[f"{clean(x.get('name','?'))} (PID {x['pid']})" for x in processes[:8] if isinstance(x,dict) and type(x.get("pid")) is int and x["pid"]>0]
+                    if names:parts.append(f"{len(processes)} Prozesse geliefert: "+", ".join(names))
+                    if num(val.get("total")):parts.append(f"{val['total']} Prozesse insgesamt")
+            elif suffix=="native_capabilities":
+                exe=val.get("executables")
+                if isinstance(exe,dict):parts.append("Erkannte Programme: "+", ".join(clean(x) for x in list(exe)[:16]))
+            elif suffix=="command_profiles":
+                profiles=val.get("profiles")
+                if isinstance(profiles,list):parts.append("Verfügbare Profile: "+", ".join(clean(x) for x in profiles[:16] if isinstance(x,str)))
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError):continue
+    return (" | "+" | ".join(parts))[:820] if parts else ""
+
 def run(target, executor=None):
     plan=json.loads(target)
     validate(plan)
@@ -51,7 +88,7 @@ def run(target, executor=None):
     rows=result.get("results",[])
     if result.get("success") is True and completed==len(plan) and len(rows)==len(plan) and all(isinstance(r,dict) and r.get("ok") is True and not r.get("pending") and r.get("name")==s["name"] for r,s in zip(rows,plan)):
         # Only bounded non-secret execution summary, never raw arguments/output in Telegram.
-        return "verified",f"ZeroPoint: {completed}/{len(plan)} Schritte erfolgreich bestätigt.",""
+        return "verified",f"ZeroPoint: {completed}/{len(plan)} Schritte erfolgreich bestätigt."+result_summary(rows),""
     if result.get("pending"):
         if completed==len(plan) and len(rows)==len(plan) and all(isinstance(r,dict) and r.get("ok") is True and r.get("name")==s["name"] and not r.get("pending") for r,s in zip(rows[:-1],plan[:-1])):
             last=rows[-1]; name=plan[-1]["name"]

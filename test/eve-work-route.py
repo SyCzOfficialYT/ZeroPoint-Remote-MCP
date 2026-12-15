@@ -34,3 +34,8 @@ assert m.run_natural("fixture",lambda _:plan,success)[0]=="verified"
 def invalid(_):raise ValueError("fixture")
 assert m.run_natural("fixture",invalid,lambda _: (_ for _ in ()).throw(AssertionError("unexpected execution")))[0]=="review_required"
 print("[PASS] Natural work route requires a valid plan before execution")
+
+detail=m.result_summary([{"name":"cachyos-admin__telemetry","result":{"content":[{"type":"text","text":json.dumps({"memoryTotal":16*2**30,"memoryFree":7*2**30,"cpuPercent":42.5})}]}},{"name":"cachyos-admin__system_process_list","result":{"content":[{"type":"text","text":json.dumps({"total":4,"processes":[{"pid":1,"name":"systemd"}]})}]}}])
+assert "7.00 GiB frei" in detail and "42.5 %" in detail and "systemd (PID 1)" in detail
+assert m.result_summary([{"name":"fixture__run_profile","result":{"content":[{"type":"text","text":json.dumps({"stdout":"secret fixture"})}]}}])==""
+print("[PASS] Diagnostic result summary contains verified values, excludes raw profile output")
