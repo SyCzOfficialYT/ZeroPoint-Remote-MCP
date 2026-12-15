@@ -50,26 +50,31 @@ export function normalizePolicy(p={}){
   const profiles=new Map();
   check(Array.isArray(p.profiles??[])&&(p.profiles??[]).length<=16,'Invalid profiles');
   for(const x of p.profiles??[]){
-    check(x&&Object.keys(x).every(k=>['id','executable','args','timeoutMs','sudo'].includes(k))&&typeof x.id==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x.id)&&!profiles.has(x.id),'Invalid profile ID');
+    check(x&&Object.keys(x).every(k=>['id','executable','args','timeoutMs','sudo','interactive','maxOutputBytes'].includes(k))&&typeof x.id==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x.id)&&!profiles.has(x.id),'Invalid profile ID');
     check(typeof x.executable==='string'&&isAbsolute(x.executable)&&!x.executable.includes('\0'),'Absolute executable required');
     check(Array.isArray(x.args)&&x.args.length<=32&&x.args.every(v=>typeof v==='string'&&v.length<=1024&&!v.includes('\0')),'Invalid profile arguments');
     check(x.timeoutMs===undefined||Number.isInteger(x.timeoutMs)&&x.timeoutMs>=1000&&x.timeoutMs<=900000,'Invalid local profile timeout');
     check(x.sudo===undefined||typeof x.sudo==='boolean','Invalid profile sudo flag');
     check(x.sudo!==true||p.sudoProfiles===true,'Elevated profile not enabled');
-    profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true});
+    check(x.interactive===undefined||typeof x.interactive==='boolean','Invalid interactive flag');
+    check(x.interactive!==true||x.sudo!==true,'Elevated interactive profiles are not supported');
+    check(x.maxOutputBytes===undefined||Number.isInteger(x.maxOutputBytes)&&x.maxOutputBytes>=MAX_OUT&&x.maxOutputBytes<=2*1024*1024,'Invalid local output limit');
+    profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true,interactive:x.interactive===true,maxOutputBytes:x.maxOutputBytes??MAX_OUT});
   }
   return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,profiles,
     containers:names(p.containers??[],/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
     units:names(p.units??[],/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service$/)};
 }
-export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeout=15000,binary=false,signal:abortSignal,onOutput}={}){
+export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeout=15000,binary=false,signal:abortSignal,onOutput,interactive=false,onChild,outputLimit=MAX_OUT}={}){
   return new Promise((resolve,reject)=>{
     if(abortSignal?.aborted){reject(Error('Command cancelled'));return;}
     const env={PATH:process.env.PATH??'/usr/bin:/bin',LANG:'C.UTF-8'};
     if(process.platform==='win32')env.SystemRoot=process.env.SystemRoot??'C:\\Windows';
     // No pairing tokens, agent config, Docker host override or inherited SSH agent.
     if(desktop)for(const k of ['DISPLAY','XAUTHORITY','HOME'])if(process.env[k])env[k]=process.env[k];
-    const child=spawn(executable,args,{shell:false,windowsHide:true,cwd,env,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
+    const child=spawn(executable,args,{shell:false,windowsHide:true,cwd,env,stdio:[interactive?'pipe':'ignore','pipe','pipe'],detached:process.platform!=='win32'});
+    child.stdin?.on('error',()=>{});
+    onChild?.(child);
     let reason=null,bytes=0;const out=[],err=[];
     const stop=m=>{reason??=m;if(child.pid){try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}}};
     const timer=setTimeout(()=>stop('Command timeout; inspect state before retrying'),timeout);
@@ -77,7 +82,7 @@ export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeou
     abortSignal?.addEventListener('abort',abort,{once:true});
     if(abortSignal?.aborted)abort();
     const clean=()=>{clearTimeout(timer);abortSignal?.removeEventListener('abort',abort)};
-    const collect=(dest,b,stream)=>{bytes+=b.length;if(bytes>(binary?MAX_BINARY:MAX_OUT))stop('Command output exceeded limit');else {dest.push(b);onOutput?.(b,stream)}};
+    const collect=(dest,b,stream)=>{bytes+=b.length;if(bytes>(binary?MAX_BINARY:outputLimit))stop('Command output exceeded limit');else {dest.push(b);onOutput?.(b,stream)}};
     child.stdout.on('data',b=>collect(out,b,'stdout'));child.stderr.on('data',b=>collect(err,b,'stderr'));
     child.once('error',()=>{clean();reject(Error('Local executable unavailable'))});
     child.once('close',(code,signal)=>{clean();if(reason){reject(Error(reason));return;}
@@ -165,7 +170,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   }
   // P073: optional bounded, non-blocking Linux jobs using only locally approved profiles.
   const jobs=new Map();let closed=false;
-  const jobView=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,error:j.error,bytes:j.bytes});
+  const jobView=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,error:j.error,bytes:j.bytes,interactive:j.interactive??false,stdinClosed:j.stdinClosed??true,maxOutputBytes:j.maxOutputBytes??MAX_OUT});
   if(operator&&policy.profileJobs&&ordinaryProfiles.length&&platform()==='linux'){
     const jobId=str(32,'^[a-f0-9]{32}$');
     const getJob=id=>{const j=jobs.get(id);check(j,'Unknown profile job');return j};
@@ -175,20 +180,30 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');
       check([...jobs.values()].filter(active).length<2,'Profile job capacity reached');
       if(jobs.size>=8){const ended=[...jobs.values()].find(j=>!active(j));check(ended,'Job history full');jobs.delete(ended.id)}
-      const j={id:randomBytes(16).toString('hex'),profile:a.profile,state:'running',startedAt:new Date().toISOString(),finishedAt:null,exitCode:null,signal:null,error:null,bytes:0,chunks:[],controller:new AbortController()};
+      const j={id:randomBytes(16).toString('hex'),profile:a.profile,state:'running',startedAt:new Date().toISOString(),finishedAt:null,exitCode:null,signal:null,error:null,bytes:0,chunks:[],interactive:p.interactive,stdinClosed:!p.interactive,inputBytes:0,maxOutputBytes:p.maxOutputBytes,child:null,controller:new AbortController()};
       jobs.set(j.id,j);
-      const onOutput=b=>{if(j.bytes+b.length<=MAX_OUT){j.chunks.push(Buffer.from(b));j.bytes+=b.length}};
-      void Promise.resolve().then(()=>run(p.executable,p.args,{timeout:p.timeoutMs,signal:j.controller.signal,onOutput})).then(r=>{
+      const onOutput=b=>{if(j.bytes+b.length<=j.maxOutputBytes){j.chunks.push(Buffer.from(b));j.bytes+=b.length}};
+      void Promise.resolve().then(()=>run(p.executable,p.args,{timeout:p.timeoutMs,signal:j.controller.signal,onOutput,interactive:p.interactive,outputLimit:p.maxOutputBytes,onChild:child=>{j.child=child}})).then(r=>{
         j.exitCode=r.code;j.signal=r.signal;j.state=r.code===0?'succeeded':'failed';
-      }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.finishedAt=new Date().toISOString()});
+      }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.stdinClosed=true;j.child=null;j.finishedAt=new Date().toISOString()});
       return jobView(j);
     });
-    add(descriptor('list_profile_jobs','List bounded local job history and actual process states.'),()=>({jobs:[...jobs.values()].map(jobView),maxRunning:2,maxHistory:8,maxOutputBytes:MAX_OUT}));
-    add(descriptor('read_profile_job','Read a bounded byte page of merged job output, with exact base64 and UTF-8 preview.',{id:jobId,offset:integer(0,MAX_OUT)},['id']),a=>{
+    add(descriptor('list_profile_jobs','List bounded local job history and actual process states.'),()=>({jobs:[...jobs.values()].map(jobView),maxRunning:2,maxHistory:8,maxOutputBytes:2*1024*1024}));
+    add(descriptor('read_profile_job','Read a bounded byte page of merged job output, with exact base64 and UTF-8 preview.',{id:jobId,offset:integer(0,2*1024*1024)},['id']),a=>{
       const j=getJob(a.id),offset=a.offset??0;check(offset<=j.bytes,'Offset exceeds available output');
       const b=Buffer.concat(j.chunks,j.bytes).subarray(offset,offset+8192);
       return {...jobView(j),nextOffset:offset+b.length,output:b.toString('utf8'),base64:b.toString('base64'),complete:!active(j)&&offset+b.length===j.bytes};
     });
+    if(ordinaryProfiles.some(([,p])=>p.interactive)){
+      add(descriptor('write_profile_job','Send bounded literal stdin to an explicitly interactive, non-elevated local profile. No passwords or shell escalation.',{id:jobId,text:{type:'string',maxLength:4096},close_stdin:{type:'boolean'}},['id','text'],false),a=>{
+        const j=getJob(a.id);check(j.state==='running'&&j.interactive&&!j.stdinClosed&&j.child?.stdin&&!j.child.stdin.destroyed&&!j.child.stdin.writableEnded,'Job does not accept input');
+        const size=Buffer.byteLength(a.text);
+        check(size<=4096&&j.inputBytes+size<=65536,'Input limit reached');
+        j.inputBytes+=size;
+        if(a.close_stdin){j.stdinClosed=true;j.child.stdin.end(a.text)}else j.child.stdin.write(a.text);
+        return {acceptedBytes:size,stdinClosed:j.stdinClosed};
+      });
+    }
     add(descriptor('cancel_profile_job','Request cancellation of a job started by this agent.',{id:jobId},['id'],false),a=>{
       const j=getJob(a.id);if(j.state==='running'){j.state='cancelling';j.controller.abort()}return jobView(j);
     });
