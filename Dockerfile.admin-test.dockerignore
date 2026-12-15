@@ -7,6 +7,7 @@
 !scripts/
 !scripts/eve-adapter.mjs
 !scripts/admin-client.mjs
+!scripts/dev-profiles.mjs
 !scripts/live-view.mjs
 !test/
 !test/admin-batch.test.mjs
