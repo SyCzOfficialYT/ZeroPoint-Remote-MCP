@@ -28,3 +28,9 @@ assert state=="waiting"
 assert m.reconcile(linked,lambda _:response("cachyos-admin__read_profile_job",receipt("succeeded",0)))[0]=="verified"
 assert m.reconcile(linked,lambda _:response("cachyos-admin__read_profile_job",receipt("failed",1)))[0]=="review_required"
 print("[PASS] Pending profile receipt reconciled without replay")
+
+assert m.route("ZeroPoint: Zeige drei Prozesse")==("zeropoint_natural","Zeige drei Prozesse")
+assert m.run_natural("fixture",lambda _:plan,success)[0]=="verified"
+def invalid(_):raise ValueError("fixture")
+assert m.run_natural("fixture",invalid,lambda _: (_ for _ in ()).throw(AssertionError("unexpected execution")))[0]=="review_required"
+print("[PASS] Natural work route requires a valid plan before execution")

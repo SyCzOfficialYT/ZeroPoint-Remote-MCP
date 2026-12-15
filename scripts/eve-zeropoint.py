@@ -5,8 +5,8 @@ import stat
 import subprocess
 from pathlib import Path
 
-def execute(plan, config=None):
-    if not isinstance(plan, list) or not 1 <= len(plan) <= 64:
+def _call(plan, config=None, discovery=False, readonly=False):
+    if not discovery and (not isinstance(plan, list) or not 1 <= len(plan) <= 64):
         raise ValueError("Invalid ZeroPoint plan")
     cfg = Path(config or Path.home()/".config/zeropoint/eve-client.json")
     s = cfg.lstat()
@@ -25,17 +25,32 @@ def execute(plan, config=None):
         raise ValueError("Plan too large")
     env = {k:v for k,v in os.environ.items() if not k.startswith("ZP_") and k not in ("NODE_OPTIONS","NODE_PATH")}
     try:
-        r = subprocess.run([c["node"], "--env-file="+str(env_file), str(script), "-"],
+        r = subprocess.run([c["node"], "--env-file="+str(env_file), str(script), "--catalog" if discovery else "--readonly" if readonly else "-"],
                            input=data, text=True, capture_output=True, timeout=100, env=env)
     except subprocess.TimeoutExpired:
         return {"success":False,"state":"unknown","error":"Client deadline; inspect remote state before retrying."}
     try:
         result = json.loads(r.stdout)
+        if discovery:
+            if not isinstance(result,list) or len(result)>100: raise ValueError("Invalid catalog")
+            return result
         if not isinstance(result,dict) or not isinstance(result.get("success"),bool):
             raise ValueError("Invalid result")
         return result
     except (ValueError,TypeError):
+        if discovery: raise RuntimeError("ZeroPoint discovery failed")
         return {"success":False,"error":"ZeroPoint client failed; inspect local configuration and connectivity."}
+
+def execute(plan,config=None):
+    return _call(plan,config)
+
+def execute_readonly(plan,config=None):
+    return _call(plan,config,readonly=True)
+
+def discover(config=None):
+    result=_call(None,config,discovery=True)
+    if not isinstance(result,list):raise RuntimeError("ZeroPoint discovery unavailable")
+    return result
 
 if __name__ == "__main__":
     import sys

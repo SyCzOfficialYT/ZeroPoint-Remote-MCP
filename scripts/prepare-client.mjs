@@ -9,7 +9,7 @@ const repoDefault=fileURLToPath(new URL('../',import.meta.url));
 export async function prepareClient(revision,target,repo=repoDefault,{install=installDeps}={}){
  if(!/^[a-f0-9]{40}$/.test(revision)||execFileSync('git',['rev-parse','--verify',revision+'^{commit}'],{cwd:repo,encoding:'utf8'}).trim()!==revision)throw Error('Use an explicitly trusted full commit SHA');
  target=resolve(target);
- const paths=['src/security.mjs','scripts/eve-adapter.mjs','scripts/eve-zeropoint.py','scripts/admin-client.mjs','scripts/live-view.mjs','gateway/package.json','gateway/package-lock.json'];
+ const paths=['src/security.mjs','scripts/eve-adapter.mjs','scripts/eve-zeropoint.py','scripts/eve-natural-plan.py','scripts/eve-work-route.py','scripts/admin-client.mjs','scripts/live-view.mjs','gateway/package.json','gateway/package-lock.json'];
  const blobs=paths.map(p=>[p.startsWith('gateway/')?p.slice(8):p,execFileSync('git',['show',revision+':'+p],{cwd:repo,maxBuffer:8*1024*1024})]);
  await mkdir(target,{mode:0o700});await mkdir(join(target,'src'),{mode:0o700});await mkdir(join(target,'scripts'),{mode:0o700});
  const hashes={};

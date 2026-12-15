@@ -26,6 +26,11 @@ def route(text):
     if m:
         try: return ("zeropoint_plan",validate(json.loads(text[m.end():])))
         except (ValueError,TypeError,RecursionError): return ("review","")
+    natural=re.match(r"^(?:eve[, ]+)?zeropoint\s*:\s*(.+)$",text,re.I)
+    if natural:
+        request=natural.group(1).strip()
+        if len(request)>500:return ("review","")
+        return ("zeropoint_natural",request)
     q=" ".join(text.casefold().rstrip(".!?").split())
     q=re.sub(r"^(?:eve[, ]+|bitte |kannst du )","",q)
     match=re.fullmatch(r"(?:prüfe|pruefe|checke|zeige|überprüfe) (?:mir )?(?:bitte )?(?:den )?(?:zeropoint(?:-status| status)?|cachyos(?: über zeropoint)?|cachyos-status)",q)
@@ -59,6 +64,17 @@ def run(target, executor=None):
                 except (ValueError,TypeError,KeyError,IndexError): pass
         return "review_required","ZeroPoint-Auftrag noch nicht abgeschlossen; kein erneuter Start ohne Ergebnisnachweis.",""
     return "review_required",f"ZeroPoint: {completed}/{len(plan)} Schritte beantwortet; vollständiger Erfolg nicht bestätigt. Keine automatische Wiederholung.",""
+
+def run_natural(request,planner=None,executor=None):
+    if planner is None:
+        from eve_zeropoint_natural import plan as planner
+    if executor is None:
+        from eve_zeropoint import execute_readonly as executor
+    try:
+        target=validate(planner(request))
+    except Exception:
+        return "review_required","ZeroPoint: kein gültiger Diagnoseplan erzeugt; nichts ausgeführt.",""
+    return run(target,executor)
 
 def reconcile(linked,executor=None):
     ref=json.loads(linked)

@@ -25,3 +25,6 @@ Create the real colleague's identity through your identity provider, enroll thei
 
 ## Eve persistent work route
 The optional Python adapter `eve-work-route.py` integrates explicit ZeroPoint plans into Eve's persistent work intake. The current native deployment maps 'Prüfe CachyOS über ZeroPoint' to a read-only health plan. Other explicit JSON plans are accepted only within the existing service grant. A fixed-profile start as the final step stores its job ID and reconciles the actual exit status. Unknown or unfinished results are not marked verified or replayed. Full unrestricted natural-language application planning is not implied by this adapter.
+
+## Natural-language ZeroPoint diagnostics
+Eve's `ZeroPoint: ...` work route discovers the current service principal's read-only MCP catalog, asks the existing local Qwen endpoint for up to eight tool calls, checks exact tool names and JSON schemas, and executes via a read-only client mode. Unknown tools, invalid parameters, malformed plans and unavailable models produce a review result without starting actions. Existing explicit fixed-profile JSON plans remain supported separately. This route does not yet generate arbitrary write operations or application workflows; a successful tool receipt is not a semantic proof that every user goal was met. Python jsonschema is required.
