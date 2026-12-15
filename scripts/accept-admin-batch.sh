@@ -51,6 +51,12 @@ done
 npm --prefix "$work/source/gateway" audit --omit=dev --audit-level=high
 echo "[PASS] Native minimal dependency audit (legacy engine audited separately)"
 echo "=== Native admin and isolated X11 acceptance ==="
+# Classic Docker builders ignore Dockerfile-specific ignore files. Mirror the
+# test allowlist into the root of this disposable, tracked-only build context.
+# Never modify the checkout's production .dockerignore.
+cp -- "$work/source/Dockerfile.admin-test.dockerignore" "$work/source/.dockerignore"
+cmp -- "$work/source/Dockerfile.admin-test.dockerignore" "$work/source/.dockerignore"
+echo "[PASS] Acceptance build context compatible with classic Docker and BuildKit"
 docker build -f "$work/source/Dockerfile.admin-test" -t "$tag" "$work/source"
 built=1
 echo "=== Starting bounded runtime tests (180s overall, 60s per test) ==="
