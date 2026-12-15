@@ -12,7 +12,7 @@ repo=$(git rev-parse --show-toplevel)
 [[ "$(git -C "$repo" rev-parse --verify "$revision^{commit}")" == "$revision" ]]
 node_bin=$(command -v node)
 [[ "$node_bin" = /* && -x "$node_bin" ]]
-node -e 'if(Number(process.versions.node.split(".")[0])<24)throw Error("Node 24 or newer is required for this deployment")'
+"$node_bin" -e 'const [major,minor]=process.versions.node.split(".").map(Number);if(major<22||(major===22&&minor<12))throw Error("Node >=22.12.0 required")'
 command -v npm >/dev/null
 systemctl --user show-environment >/dev/null
 base="$HOME/.local/share/zeropoint/cachyos-admin"
@@ -108,12 +108,11 @@ fi
 [[ -f "$state/.env" && ! -L "$state/.env" && -O "$state/.env" ]]
 chmod 600 "$state/.env"
 # Validate identifiers without printing credentials.
-node --env-file="$state/.env" -e 'if(process.env.ZP_DEVICE_ID!=="cachyos-admin"||process.env.ZP_GATEWAY!=="wss://mcp.rohnsolutions.synology.me/device"||!/^[a-f0-9]{64}$/.test(process.env.ZP_DEVICE_TOKEN||""))throw Error("Unexpected device pairing configuration")'
+env -u ZP_DEVICE_ID -u ZP_DEVICE_TOKEN -u ZP_GATEWAY "$node_bin" --env-file="$state/.env" -e 'if(process.env.ZP_DEVICE_ID!=="cachyos-admin"||process.env.ZP_GATEWAY!=="wss://mcp.rohnsolutions.synology.me/device"||!/^[a-f0-9]{64}$/.test(process.env.ZP_DEVICE_TOKEN||""))throw Error("Unexpected device pairing configuration")'
 node "$checkout/scripts/stage-admin.mjs" select "$revision" "$release" "$pointer"
 # New unit only; do not edit or restart any existing service.
 mkdir -p "$unit_dir"
 [[ ! -L "$unit_dir" ]]
-expected="$base/zeropoint-native-admin.service"
 tmp=$(mktemp "$base/unit.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp" <<UNIT
@@ -129,6 +128,7 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 UMask=0077
+UnsetEnvironment=ZP_DEVICE_ID ZP_DEVICE_TOKEN ZP_GATEWAY ZP_ADMIN_STATE_DIR
 
 [Install]
 WantedBy=default.target
