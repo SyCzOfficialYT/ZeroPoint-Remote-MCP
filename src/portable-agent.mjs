@@ -6,11 +6,11 @@ import { platform, arch } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
-export async function createPortableBackend(root,{mode='readonly',diagnostics=false,nativeSessions=false}={}){
+export async function createPortableBackend(root,{mode='readonly',diagnostics=false,nativeSessions=false,applicationAdapters={},historyFile=null}={}){
   if(!['readonly','write'].includes(mode))throw Error('Invalid portable workspace mode');
   if(typeof diagnostics!=='boolean')throw Error('Invalid diagnostic setting');
-  if(typeof nativeSessions!=='boolean')throw Error('Invalid native session setting');
-  const native=nativeSessions?createNativeSessions(root):null;
+  if(typeof nativeSessions!=='boolean'||(nativeSessions&&mode!=='write'))throw Error('Native terminal requires explicit write mode');
+  const native=nativeSessions?createNativeSessions(root,{applicationAdapters,historyFile}):null;
   const workspace=await createWorkspace(root,{writable:mode==='write'});
   const processBackend=diagnostics?createProcessBackend():null;
   const info={name:'portable_info',description:'Describe this native portable agent and its explicitly enabled features.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}};
@@ -25,7 +25,7 @@ export async function createPortableBackend(root,{mode='readonly',diagnostics=fa
   return {tools,async execute(name,args){
     if(name==='portable_info'){
       if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length)return fail('No arguments accepted');
-      return {content:[{type:'text',text:JSON.stringify({engine:'0.5',platform:platform(),arch:arch(),node:process.version,mode,diagnostics,nativeSessions,scope:'dedicated workspace; local account, not container isolation'})}]};
+      return {content:[{type:'text',text:JSON.stringify({engine:'0.6-rc.2',platform:platform(),arch:arch(),node:process.version,mode,diagnostics,nativeSessions,scope:'dedicated workspace; local account, not container isolation'})}]};
     }
     if(files.has(name))return workspace.execute(name,args);
     if(processes.has(name))return processBackend.execute(name,args);
@@ -37,10 +37,10 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const mode=process.env.ZP_PORTABLE_MODE??'readonly';
   const diagnostics=process.env.ZP_PORTABLE_DIAGNOSTICS??'disabled';
   if(!['enabled','disabled'].includes(diagnostics))throw Error('Invalid diagnostic setting');
-  const root=fileURLToPath(new URL('../workspace/',import.meta.url));
+  const root=process.env.ZP_PORTABLE_WORKSPACE?resolve(process.env.ZP_PORTABLE_WORKSPACE):fileURLToPath(new URL('../workspace/',import.meta.url));
   const terminal=process.env.ZP_PORTABLE_TERMINAL??'disabled';
   if(!['enabled','disabled'].includes(terminal))throw Error('Invalid terminal setting');
-  const backend=await createPortableBackend(root,{mode,diagnostics:diagnostics==='enabled',nativeSessions:terminal==='enabled'});
+  const backend=await createPortableBackend(root,{mode,diagnostics:diagnostics==='enabled',nativeSessions:terminal==='enabled',applicationAdapters:JSON.parse(process.env.ZP_APPLICATION_ADAPTERS??'{}'),historyFile:process.env.ZP_PORTABLE_HISTORY_FILE?resolve(process.env.ZP_PORTABLE_HISTORY_FILE):null});
   process.once('SIGINT',()=>backend.close());
   process.once('SIGTERM',()=>backend.close());
   console.log('ZeroPoint portable agent: '+mode+', diagnostics '+diagnostics);

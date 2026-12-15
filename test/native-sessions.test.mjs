@@ -25,3 +25,43 @@ test('native discovery and process inventory',async t=>{
    const result=JSON.parse(r.content[0].text);assert.ok(result.total>=1);assert.equal(result.processes.length,1);
  }
 });
+
+test('portable application script adapter executes a local fixture without inheriting agent secrets',async t=>{
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const root=await mkdtemp(join(tmpdir(),'zp-app-'));const b=createNativeSessions(root);
+ t.after(async()=>{b.close();await rm(root,{recursive:true,force:true});});
+ const c=get(await b.execute('native_capabilities',{}));
+ if(!c.adapters.python){t.skip('Python not installed');return;}
+ await writeFile(join(root,'fixture.py'),'print("application-ok")');
+ const j=get(await b.execute('application_script_start',{adapter:'python',script:'fixture.py',timeout_ms:5000}));
+ let r;for(let i=0;i<100;i++){r=get(await b.execute('native_job_read',{id:j.id,offset:0}));if(r.state!=='running')break;await wait(25);}
+ assert.equal(r.code,0);assert.match(r.output,/application-ok/);
+ assert.equal((await b.execute('application_script_start',{adapter:'python',script:'../fixture.py'})).isError,true);
+});
+
+test('custom application adapter is extensible and uses only explicit workspace scripts',async t=>{
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const root=await mkdtemp(join(tmpdir(),'zp-custom-'));
+ const b=createNativeSessions(root,{applicationAdapters:{custom:{executable:process.execPath,args:['{script}'],extension:'.mjs'}}});
+ t.after(async()=>{b.close();await rm(root,{recursive:true,force:true});});
+ assert.equal(get(await b.execute('native_capabilities',{})).adapters.custom,true);
+ await writeFile(join(root,'fixture.mjs'),'console.log("custom-adapter-ok")');
+ const j=get(await b.execute('application_script_start',{adapter:'custom',script:'fixture.mjs',timeout_ms:5000}));
+ let r;for(let i=0;i<100;i++){r=get(await b.execute('native_job_read',{id:j.id,offset:0}));if(r.state!=='running')break;await wait(25);}
+ assert.equal(r.code,0);assert.match(r.output,/custom-adapter-ok/);
+ assert.equal(get(await b.execute('native_job_status',{id:j.id})).state,'exited');
+ assert.equal((await b.execute('application_script_start',{adapter:'custom',script:'missing.mjs'})).isError,true);
+ assert.throws(()=>createNativeSessions(root,{applicationAdapters:{custom:{executable:'node',args:['{script}'],extension:'.mjs'}}}));
+});
+
+test('native completed job result survives agent restart without replay',async t=>{
+ const {mkdtemp,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const root=await mkdtemp(join(tmpdir(),'zp-history-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const historyFile=join(root,'history.json'),b=createNativeSessions(root,{historyFile});
+ const j=get(await b.execute('native_job_start',{executable:process.execPath,args:['-e','console.log("persisted-output")'],timeout_ms:5000}));
+ let r;for(let i=0;i<100;i++){r=get(await b.execute('native_job_read',{id:j.id,offset:0}));if(r.state!=='running')break;await wait(25);}
+ assert.equal(r.code,0);b.close();
+ const recovered=createNativeSessions(root,{historyFile});t.after(()=>recovered.close());
+ const result=get(await recovered.execute('native_job_read',{id:j.id,offset:0}));
+ assert.equal(result.state,'exited');assert.equal(result.recovered,true);assert.match(result.output,/persisted-output/);
+});

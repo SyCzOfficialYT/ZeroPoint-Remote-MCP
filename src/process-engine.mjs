@@ -1,8 +1,8 @@
 // P058: isolated process lifecycle, fixed diagnostic profiles; no arbitrary shell.
 import { spawn, execFile } from 'node:child_process';
-import { isAbsolute, join, delimiter } from 'node:path';
-import { access } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { isAbsolute, join, delimiter, relative, sep } from 'node:path';
+import { access, lstat, realpath, readdir } from 'node:fs/promises';
+import { constants, lstatSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { platform, arch, uptime, totalmem, freemem } from 'node:os';
@@ -99,8 +99,15 @@ export function createProcessBackend(){
 
 
 // Native asynchronous jobs and opt-in dedicated shared terminal.
-export function createNativeSessions(root){
+export function createNativeSessions(root,{applicationAdapters={},historyFile=null}={}){
   const jobs=new Map(), cap=1024*1024;
+  check(applicationAdapters&&typeof applicationAdapters==='object'&&!Array.isArray(applicationAdapters)&&Object.keys(applicationAdapters).length<=32,'Invalid local application adapter configuration');
+  const customAdapters=new Map();
+  for(const [name,a] of Object.entries(applicationAdapters)){
+    check(/^[a-z][a-z0-9_-]{0,31}$/.test(name)&&!['python','blender','resolve'].includes(name)&&a&&typeof a==='object'&&!Array.isArray(a)&&Object.keys(a).every(k=>['executable','args','extension'].includes(k)),'Invalid custom adapter');
+    check(typeof a.executable==='string'&&isAbsolute(a.executable)&&!a.executable.includes('\0')&&Array.isArray(a.args)&&a.args.length<=32&&a.args.every(v=>typeof v==='string'&&v.length<=1024&&!v.includes('\0'))&&a.args.filter(v=>v==='{script}').length===1&&typeof a.extension==='string'&&/^\.[a-zA-Z0-9]{1,12}$/.test(a.extension),'Invalid application executable, script argument or extension');
+    customAdapters.set(name,{executable:a.executable,args:[...a.args],extension:a.extension.toLowerCase()});
+  }
   const id={type:'string',pattern:'^[a-f0-9-]{36}$'};
   const str=(maxLength=1024)=>({type:'string',maxLength});
   const num=(minimum,maximum)=>({type:'integer',minimum,maximum});
@@ -108,8 +115,10 @@ export function createNativeSessions(root){
   const catalog=[
     tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime.',{executable:str(),args:{type:'array',maxItems:32,items:str()},timeout_ms:num(1000,86400000),cwd:str()},['executable','args'],false),
     tool('native_job_list','List native jobs.',{},[],true),
+    tool('native_job_status','Get current state and output offsets of an existing native job.',{id},['id'],true),
     tool('system_process_list','List system processes visible to the local account, including PID and memory where supported. No command arguments or secrets.',{offset:num(0,100000),limit:num(1,200)},[],true),
-    tool('native_capabilities','Detect available local command-line application runtimes for application scripting and automation.',{},[],true),
+    tool('native_capabilities','Detect local application runtimes in PATH and supported standard installation locations.',{},[],true),
+    tool('application_script_start','Start an existing workspace script through a detected built-in or locally configured application adapter. Returns a native job ID; requires the application to be installed and its scripting enabled.',{adapter:{type:'string',pattern:'^[a-z][a-z0-9_-]{0,31}$'},script:str(),timeout_ms:num(1000,86400000)},['adapter','script'],false),
     tool('native_job_read','Read output by absolute byte offset; includes base64.',{id,offset:num(0,Number.MAX_SAFE_INTEGER)},['id'],true),
     tool('native_job_write','Write to job stdin or close it.',{id,text:str(16384),eof:{type:'boolean'}},['id','text'],false),
     tool('native_job_stop','Request termination of an agent-owned job.',{id},['id'],false),
@@ -122,7 +131,7 @@ export function createNativeSessions(root){
     ])
   ];
   const byName=new Map(catalog.map(t=>[t.name,t]));
-  const env=Object.fromEntries(['PATH','HOME','USER','LOGNAME','SHELL','TERM','TMPDIR','TMP','TEMP','SystemRoot','ComSpec','USERPROFILE','APPDATA','LOCALAPPDATA','PATHEXT','LANG','XDG_RUNTIME_DIR'].filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
+  const env=Object.fromEntries(['PATH','HOME','USER','LOGNAME','SHELL','TERM','TMPDIR','TMP','TEMP','SystemRoot','ComSpec','USERPROFILE','APPDATA','LOCALAPPDATA','PATHEXT','LANG','XDG_RUNTIME_DIR','ProgramFiles','ProgramFiles(x86)','ProgramData','DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','DBUS_SESSION_BUS_ADDRESS','PREFIX'].filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
   const exec=promisify(execFile);
   async function capabilities(){
     const names=['blender','python','python3','node','ffmpeg','git','rg','tmux','powershell','pwsh','cmd','resolve','fuscript','krita','gimp','magick','adb'];
@@ -132,7 +141,22 @@ export function createNativeSessions(root){
     for(const n of names){outer:for(const d of dirs)for(const ext of suffix){
       const p=join(d,n+ext);try{await access(p,constants.X_OK);available[n]=p;break outer;}catch{}
     }}
-    return {platform:process.platform,arch:process.arch,executables:available,discovery:'PATH only; absence does not imply the application is not installed',automation:'native_job_start runs explicitly selected local executable and arguments; GUI/API support depends on application and local session'};
+    const candidates={blender:[],resolve:[],photoshop:[]};
+    if(process.platform==='win32'){
+      for(const base of [env.ProgramFiles,env['ProgramFiles(x86)']].filter(Boolean)){
+        candidates.resolve.push(join(base,'Blackmagic Design','DaVinci Resolve','Resolve.exe'));
+        for(const [folder,key,exe] of [['Blender Foundation','blender','blender.exe'],['Adobe','photoshop','Photoshop.exe']]){
+          try{for(const d of (await readdir(join(base,folder),{withFileTypes:true})).filter(d=>d.isDirectory()).sort((a,b)=>b.name.localeCompare(a.name,undefined,{numeric:true})))candidates[key].push(join(base,folder,d.name,exe));}catch{}
+        }
+      }
+    }else if(process.platform==='linux'){
+      candidates.resolve.push('/opt/resolve/bin/resolve','/opt/resolve/bin/Resolve');
+      candidates.blender.push('/usr/bin/blender','/opt/blender/blender');
+    }
+    for(const [key,paths] of Object.entries(candidates))if(!available[key])for(const p of paths){try{if((await lstat(p)).isFile()){available[key]=p;break;}}catch{}}
+    const adapters={python:!!(available.python3||available.python),blender:!!available.blender,resolve:!!available.resolve&&!!(available.python3||available.python)};
+    for(const [name,a] of customAdapters){try{await access(a.executable,constants.X_OK);adapters[name]=true;}catch{adapters[name]=false;}}
+    return {platform:process.platform,arch:process.arch,executables:available,adapters,discovery:'PATH and selected standard installation locations; absence is not proof of noninstallation',automation:'Application scripts use locally installed runtimes. Resolve requires a running instance and locally enabled scripting.'};
   }
   async function systemProcesses(a){
     let rows=[],source;
@@ -155,11 +179,40 @@ export function createNativeSessions(root){
     return {source,total:rows.length,offset,nextOffset:offset+items.length<rows.length?offset+items.length:null,processes:items};
   }
   const tmux=async args=>(await exec('tmux',['-L','zeropoint','-f','/dev/null',...args],{env,cwd:root,timeout:5000,maxBuffer:256*1024})).stdout;
-  const view=j=>({id:j.id,state:j.state,code:j.code,signal:j.signal,reason:j.reason,firstOffset:j.first,totalBytes:j.total,startedAt:j.startedAt});
+  let historyError=false,historyWritable=true,saveTimer=null;
+  const view=j=>({id:j.id,state:j.state,code:j.code,signal:j.signal,reason:j.reason,firstOffset:j.first,totalBytes:j.total,startedAt:j.startedAt,recovered:j.recovered===true,historyEnabled:!!historyFile,historyError});
+  function persist(){
+    if(!historyFile||!historyWritable)return;
+    if(saveTimer){clearTimeout(saveTimer);saveTimer=null;}
+    const tmp=historyFile+'.'+randomUUID()+'.tmp';
+    try{
+      const data=JSON.stringify({version:1,jobs:[...jobs.values()].map(j=>({...view(j),output:j.buffer.toString('base64')}))});
+      writeFileSync(tmp,data,{flag:'wx',mode:0o600});renameSync(tmp,historyFile);historyError=false;
+    }catch{historyError=true;try{unlinkSync(tmp)}catch{}}
+  }
+  function schedulePersist(){
+    if(!historyFile||saveTimer)return;
+    saveTimer=setTimeout(persist,250);saveTimer.unref();
+  }
+  if(historyFile){
+    check(typeof historyFile==='string'&&isAbsolute(historyFile),'Absolute private history path required');
+    try{
+      const st=lstatSync(historyFile);
+      check(st.isFile()&&!st.isSymbolicLink()&&st.nlink===1&&st.size<=16*1024*1024&&(process.platform==='win32'||(st.mode&0o077)===0),'Invalid private native history');
+      const data=JSON.parse(readFileSync(historyFile,'utf8'));
+      check(data.version===1&&Array.isArray(data.jobs)&&data.jobs.length<=8,'Invalid native history version');
+      for(const j of data.jobs){
+        check(j&&/^[a-f0-9-]{36}$/.test(j.id)&&!jobs.has(j.id)&&['running','stopping','exited','failed'].includes(j.state)&&Number.isSafeInteger(j.totalBytes)&&Number.isSafeInteger(j.firstOffset)&&j.firstOffset>=0&&j.totalBytes>=j.firstOffset&&typeof j.output==='string'&&j.output.length<=1400000,'Invalid native history record');
+        const buffer=Buffer.from(j.output,'base64');check(buffer.length<=cap&&j.totalBytes-j.firstOffset===buffer.length,'Invalid history output size');
+        const interrupted=['running','stopping'].includes(j.state);
+        jobs.set(j.id,{id:j.id,state:interrupted?'failed':j.state,code:interrupted?null:j.code,signal:interrupted?null:j.signal,reason:interrupted?'agent_restarted':j.reason,first:j.firstOffset,total:j.totalBytes,startedAt:j.startedAt,buffer,recovered:true,input:0});
+      }
+    }catch(e){if(e.code!=='ENOENT'){jobs.clear();historyError=true;historyWritable=false;}}
+  }
   const active=j=>j.state==='running'||j.state==='stopping';
   function stop(j,reason){
     if(j.state!=='running')return;
-    j.reason=reason;j.state='stopping';
+    j.reason=reason;j.state='stopping';persist();
     try{if(process.platform!=='win32'&&j.child.pid)process.kill(-j.child.pid,'SIGKILL');else j.child.kill('SIGKILL')}catch{}
   }
   function validate(n,a){
@@ -175,19 +228,35 @@ export function createNativeSessions(root){
     }
     if(a.cwd!==undefined)check(isAbsolute(a.cwd),'Absolute cwd required');
   }
-  function start(a){
+  function start(a,extraEnv={}){
     check(isAbsolute(a.executable),'Absolute executable required');
     check([...jobs.values()].filter(active).length<4,'Active job limit reached');
     if(jobs.size>=8){const old=[...jobs.values()].find(j=>!active(j));check(old,'Job capacity reached');jobs.delete(old.id);}
-    const child=spawn(a.executable,a.args,{cwd:a.cwd??root,env,shell:false,windowsHide:true,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
+    const child=spawn(a.executable,a.args,{cwd:a.cwd??root,env:{...env,...extraEnv},shell:false,windowsHide:true,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
     const j={id:randomUUID(),child,state:'running',code:null,signal:null,reason:null,first:0,total:0,buffer:Buffer.alloc(0),startedAt:new Date().toISOString(),input:0};
-    jobs.set(j.id,j);
+    jobs.set(j.id,j);persist();
     const timer=setTimeout(()=>stop(j,'timeout'),a.timeout_ms??3600000);timer.unref();
-    const append=b=>{j.total+=b.length;const next=Buffer.concat([j.buffer,b]);j.buffer=Buffer.from(next.subarray(Math.max(0,next.length-cap)));j.first=j.total-j.buffer.length;};
+    const append=b=>{j.total+=b.length;const next=Buffer.concat([j.buffer,b]);j.buffer=Buffer.from(next.subarray(Math.max(0,next.length-cap)));j.first=j.total-j.buffer.length;schedulePersist();};
     child.stdout.on('data',append);child.stderr.on('data',append);child.stdin.on('error',()=>{});
-    child.once('error',()=>{clearTimeout(timer);j.state='failed';j.reason='spawn_failed'});
-    child.once('close',(code,signal)=>{clearTimeout(timer);j.code=code;j.signal=signal;j.state=j.reason?'failed':code===0?'exited':'failed';});
+    child.once('error',()=>{clearTimeout(timer);j.state='failed';j.reason='spawn_failed';persist()});
+    child.once('close',(code,signal)=>{clearTimeout(timer);j.code=code;j.signal=signal;j.state=j.reason?'failed':code===0?'exited':'failed';persist();});
     return view(j);
+  }
+  async function applicationScript(a){
+    const base=await realpath(root),script=await realpath(join(base,a.script)),r=relative(base,script);
+    const custom=customAdapters.get(a.adapter),extension=custom?.extension??'.py';
+    check(r&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)&&script.toLowerCase().endsWith(extension)&&(await lstat(script)).isFile(),'Use an existing script with the configured extension inside the explicit workspace');
+    const c=await capabilities(),e=c.executables;
+    check(c.adapters[a.adapter],'Application adapter unavailable');
+    const common={cwd:base,timeout_ms:a.timeout_ms??3600000};
+    if(custom)return start({...common,executable:custom.executable,args:custom.args.map(v=>v==='{script}'?script:v)});
+    if(a.adapter==='blender')return start({...common,executable:e.blender,args:['--background','--python',script]});
+    const python=e.python3||e.python;
+    if(a.adapter==='python')return start({...common,executable:python,args:[script]});
+    const api=process.platform==='win32'?join(env.ProgramData??'C:/ProgramData','Blackmagic Design','DaVinci Resolve','Support','Developer','Scripting'):'/opt/resolve/Developer/Scripting';
+    const lib=process.platform==='win32'?join(e.resolve,'..','fusionscript.dll'):'/opt/resolve/libs/Fusion/fusionscript.so';
+    await access(join(api,'Modules','DaVinciResolveScript.py'));await access(lib);
+    return start({...common,executable:python,args:[script]},{RESOLVE_SCRIPT_API:api,RESOLVE_SCRIPT_LIB:lib,PYTHONPATH:join(api,'Modules')});
   }
   let closed=false;
   return {tools:catalog,async execute(n,a){
@@ -195,7 +264,9 @@ export function createNativeSessions(root){
       check(!closed,'Backend closed');validate(n,a);
       if(n==='native_job_start')return ok(start(a));
       if(n==='native_job_list')return ok([...jobs.values()].map(view));
+      if(n==='native_job_status'){const j=jobs.get(a.id);check(j,'Unknown job');return ok(view(j));}
       if(n==='native_capabilities')return ok(await capabilities());
+      if(n==='application_script_start')return ok(await applicationScript(a));
       if(n==='system_process_list')return ok(await systemProcesses(a));
       if(n==='shared_terminal_open'){
         const name='zp-'+randomUUID().replaceAll('-','').slice(0,12);
@@ -228,5 +299,5 @@ export function createNativeSessions(root){
       }
       return fail('Unknown operation');
     }catch(e){return fail(String(e.message).slice(0,512))}
-  },close(){closed=true;for(const j of jobs.values())stop(j,'shutdown');}};
+  },close(){closed=true;for(const j of jobs.values())stop(j,'shutdown');persist();}};
 }

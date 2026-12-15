@@ -8,7 +8,7 @@ import {secureUrl,validToolArguments} from '../src/security.mjs';
 const fullName=/^[a-z][a-z0-9-]{0,23}__[A-Za-z0-9_-]{1,38}$/;
 export async function executeEvePlan(client,plan,allowed,{allowWrites=false}={}){
   if(!(allowed instanceof Set)||allowed.size>100||[...allowed].some(n=>typeof n!=='string'||!fullName.test(n)))throw Error('Invalid local Eve tool allowlist');
-  if(!Array.isArray(plan)||plan.length<1||plan.length>8)throw Error('Plan must contain one to eight steps');
+  if(!Array.isArray(plan)||plan.length<1||plan.length>64)throw Error('Plan must contain one to sixty-four steps');
   for(const s of plan)if(!s||Object.keys(s).some(k=>!['name','arguments'].includes(k))||!allowed.has(s.name)||!validToolArguments(s.arguments)||Buffer.byteLength(JSON.stringify(s.arguments))>65536)throw Error('Plan contains an unapproved step');
   const catalog=await client.listTools();
   const byName=new Map(catalog.tools.map(t=>[t.name,t]));

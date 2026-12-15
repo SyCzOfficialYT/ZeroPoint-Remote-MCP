@@ -33,7 +33,7 @@ if (issuer) {
   if (!ownerSubject) throw new Error('ZP_OAUTH_OWNER_SUB must identify the authorized owner');
 }
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
-const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject);
+const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY);
 const scope = 'zeropoint:access';
 const live = new Map();
 const lastSeen = new Map();
@@ -88,12 +88,12 @@ function makeMcp(actor) {
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
   ].filter(t=>access.canCall(actor,t.name,t))}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-    if (params.name === 'list_paired_devices' && !access.isOwner(actor)) return errorResult('Tool not authorized');
-    if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify(deviceStatus())}]};
+    if (params.name === 'list_paired_devices' && !access.canListDevices(actor)) return errorResult('Tool not authorized');
+    if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify(deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)))}]};
     if(params.name==='ping_device'){
-      if(!access.isOwner(actor))return errorResult('Tool not authorized');
+      if(!access.canListDevices(actor))return errorResult('Tool not authorized');
       const id=params.arguments?.device_id;
-      if(typeof id!=='string'||!registered(id))return errorResult('Unknown enrolled device');
+      if(typeof id!=='string'||!access.canSeeDevice(actor,id)||!registered(id))return errorResult('Unknown enrolled device');
       return {content:[{type:'text',text:JSON.stringify(statusOf(id))}]};
     }
     const split = params.name.indexOf('__');

@@ -15,7 +15,7 @@ if(!info.isFile()||info.isSymbolicLink()||info.size>32768)throw Error('Invalid l
 if(process.platform!=='win32'&&(info.mode&0o077)!==0)throw Error('Restrict local policy to owner (chmod 600)');
 const policy=JSON.parse(await readFile(path,'utf8'));
 if(policy.jobHistory&&!process.env.ZP_ADMIN_STATE_DIR)throw Error('Explicit private state directory required for job history');
-const backend=await createAdminBackend(root,policy,{historyPath:join(state,'job-history.json')});
+const backend=await createAdminBackend(root,policy,{historyPath:join(state,'job-history.json'),applicationAdapters:JSON.parse(process.env.ZP_APPLICATION_ADAPTERS??'{}')});
 let relay;
 function stop(){backend.close();relay?.stop()}
 process.once('SIGINT',stop);

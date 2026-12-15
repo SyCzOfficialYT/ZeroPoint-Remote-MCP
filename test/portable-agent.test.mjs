@@ -44,3 +44,12 @@ test('native bundle staging excludes secrets and legacy dependencies',async t=>{
   assert.match(await readFile(join(target,'workspace','hello.txt'),'utf8'),/P061/);
   assert.throws(()=>execFileSync(process.execPath,[script,target],{stdio:'pipe'}));
 });
+
+test('universal installer prepares a new native admin bundle',async t=>{
+ const {execFileSync}=await import('node:child_process'),{readFile}=await import('node:fs/promises'),{fileURLToPath}=await import('node:url');
+ const parent=await mkdtemp(join(tmpdir(),'zp-universal-'));t.after(()=>rm(parent,{recursive:true,force:true}));
+ const target=join(parent,'bundle'),script=fileURLToPath(new URL('../scripts/install-universal.mjs',import.meta.url));
+ execFileSync(process.execPath,[script,target,'admin','--prepare-only']);
+ assert.match(await readFile(join(target,'SHA256SUMS'),'utf8'),/src\/admin-engine.mjs/);
+ assert.throws(()=>execFileSync(process.execPath,[script,target,'admin','--prepare-only'],{stdio:'pipe'}));
+});

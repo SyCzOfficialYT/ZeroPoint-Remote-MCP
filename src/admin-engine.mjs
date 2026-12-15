@@ -1,7 +1,7 @@
 // P062–P072: locally configured administration backend. No shell evaluation.
 import {spawn} from 'node:child_process';
-import {cpus,totalmem,freemem,loadavg,uptime,platform,arch} from 'node:os';
-import {lstat,realpath,open,link,unlink,statfs,readdir,readFile,rename} from 'node:fs/promises';
+import {cpus,totalmem,freemem,loadavg,uptime,platform,arch,tmpdir} from 'node:os';
+import {lstat,realpath,open,link,unlink,statfs,readdir,readFile,rename,mkdtemp,rm,access} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join,resolve,isAbsolute,dirname,relative,sep} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
@@ -78,7 +78,7 @@ export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeou
     const env={PATH:process.env.PATH??'/usr/bin:/bin',LANG:'C.UTF-8'};
     if(process.platform==='win32')env.SystemRoot=process.env.SystemRoot??'C:\\Windows';
     // No pairing tokens, agent config, Docker host override or inherited SSH agent.
-    if(desktop)for(const k of ['DISPLAY','XAUTHORITY','HOME','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','YDOTOOL_SOCKET'])if(process.env[k])env[k]=process.env[k];
+    if(desktop)for(const k of ['DISPLAY','XAUTHORITY','HOME','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','YDOTOOL_SOCKET','DBUS_SESSION_BUS_ADDRESS','XDG_CURRENT_DESKTOP','TEMP','TMP','USERPROFILE'])if(process.env[k])env[k]=process.env[k];
     if(toolchainEnv)for(const k of ['HOME','CARGO_HOME','RUSTUP_HOME'])if(process.env[k])env[k]=process.env[k];
     const child=spawn(executable,args,{shell:false,windowsHide:true,cwd,env,stdio:[interactive?'pipe':'ignore','pipe','pipe'],detached:process.platform!=='win32'});
     child.stdin?.on('error',()=>{});
@@ -100,7 +100,7 @@ export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeou
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
-  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal});
+  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal,applicationAdapters:options.applicationAdapters??{},historyFile:operator&&policy.jobHistory&&options.historyPath?join(dirname(options.historyPath),'native-job-history.json'):null});
   const canonical=await realpath(root);
   const exec=options.runner??runFixed;
   const catalog=new Map(),handlers=new Map();
@@ -147,7 +147,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     }finally{sampling=false}
   }
   await sample();const interval=setInterval(()=>void sample().catch(()=>{}),5000);interval.unref();
-  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',unrestrictedTerminal:operator&&policy.terminal&&policy.unrestrictedTerminal&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:policy.unrestrictedTerminal?'local account and OS-authorized sudo; unrestricted terminal is not a sandbox':'local account, dedicated workspace; no OS privilege granted'}));
+  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.2',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',unrestrictedTerminal:operator&&policy.terminal&&policy.unrestrictedTerminal&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:policy.unrestrictedTerminal?'local account and OS-authorized sudo; unrestricted terminal is not a sandbox':'local account, dedicated workspace; no OS privilege granted'}));
   add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),()=>history.at(-1));
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
   if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
@@ -400,30 +400,59 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('service_status','Read selected properties of an approved systemd service.',{unit:name},['unit']),a=>{check(policy.units.has(a.unit),'Service not approved');return run('systemctl',['show','--no-pager','--property=Id,ActiveState,SubState,MainPID',a.unit])});
     if(operator)add(descriptor('service_action','Start, stop or restart one approved systemd service.',{unit:name,action:choice('start','stop','restart')},['unit','action'],false),a=>{check(policy.units.has(a.unit),'Service not approved');return run('systemctl',['--no-ask-password',a.action,a.unit])});
   }
-  if(policy.desktop&&operator&&platform()==='linux'){
-    // Visible local X11 session only; no display discovery or permission escalation.
-    const wayland=!!process.env.WAYLAND_DISPLAY&&!options.runner;
+  if(policy.desktop&&operator&&['linux','win32'].includes(platform())){
+    // Visible interactive desktop only; no permission escalation.
+    const win=platform()==='win32',wayland=!!process.env.WAYLAND_DISPLAY&&!options.runner;
+    const kde=wayland&&/kde|plasma/i.test(process.env.XDG_CURRENT_DESKTOP??'');
+    async function windowsDesktop(action,a={}){
+      const keyMap={Escape:'{ESC}',Return:'{ENTER}',Tab:'{TAB}',Up:'{UP}',Down:'{DOWN}',Left:'{LEFT}',Right:'{RIGHT}',Home:'{HOME}',End:'{END}',Page_Up:'{PGUP}',Page_Down:'{PGDN}'};
+      const encoded=Buffer.from(JSON.stringify(a),'utf8').toString('base64');
+      const script=[
+        "$ErrorActionPreference='Stop'",
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing",
+        "$a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"'))|ConvertFrom-Json",
+        "if(-not [Environment]::UserInteractive){throw 'Interactive desktop required'}",
+        "Add-Type -Name Mouse -Namespace ZP -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern void mouse_event(uint f,uint x,uint y,uint data,System.UIntPtr extra);'",
+        action==='snapshot'?"$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$img=New-Object Drawing.Bitmap($b.Width,$b.Height);$g=[Drawing.Graphics]::FromImage($img);try{$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$m=New-Object IO.MemoryStream;try{$img.Save($m,[Drawing.Imaging.ImageFormat]::Png);[Console]::Write([Convert]::ToBase64String($m.ToArray()))}finally{$m.Dispose()}}finally{$g.Dispose();$img.Dispose()}":
+        action==='move'||action==='click'?"[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.x,[int]$a.y);"+(action==='click'?"$down=@(2,32,8)[([int]$a.button)-1];[ZP.Mouse]::mouse_event($down,0,0,0,[UIntPtr]::Zero);[ZP.Mouse]::mouse_event(($down*2),0,0,0,[UIntPtr]::Zero);":"")+"[Console]::Write('ok')":
+        action==='type'?"$literal=($a.text -replace '([+^%~(){}\\[\\]])','{$1}');[Windows.Forms.SendKeys]::SendWait($literal);[Console]::Write('ok')":
+        "[Windows.Forms.SendKeys]::SendWait('"+keyMap[a.key]+"');[Console]::Write('ok')"
+      ].join(';');
+      const exe=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const r=await run(exe,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,outputLimit:8*1024*1024});
+      check(r.code===0,'Windows desktop operation failed');return r;
+    }
+    add(descriptor('desktop_status','Report configured desktop backend and display availability without capturing the screen.'),()=>({platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true}));
     async function screenshot(){
+      if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
       check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');
+      if(kde){
+        const temp=await mkdtemp(join(tmpdir(),'zp-desktop-')),file=join(temp,'screen.png');
+        try{const r=await run('spectacle',['--background','--fullscreen','--output',file],{desktop:true});check(r.code===0,'KDE capture failed');const st=await lstat(file);check(st.isFile()&&st.size<=MAX_BINARY,'Capture exceeds size limit');const b=await readFile(file);check(b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return b;}finally{await rm(temp,{recursive:true,force:true});}
+      }
       const r=wayland?await run('grim',['-t','png','-'],{desktop:true,binary:true}):await run('import',['-window','root','-resize','1920x1080>','png:-'],{desktop:true,binary:true});
       check(r.code===0&&Buffer.isBuffer(r.stdout)&&r.stdout.length<=MAX_BINARY&&r.stdout.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return r.stdout;
     }
-    add(descriptor('desktop_snapshot','View the locally enabled X11 session as an MCP PNG image.'),async()=>({content:[{type:'image',mimeType:'image/png',data:(await screenshot()).toString('base64')}]}));
-    add(descriptor('desktop_capture','Capture the locally enabled X11 desktop to a new PNG in the workspace.',{filename:name},['filename'],false),async a=>{
+    add(descriptor('desktop_snapshot','View the locally enabled interactive desktop as an MCP PNG image.'),async()=>({content:[{type:'image',mimeType:'image/png',data:(await screenshot()).toString('base64')}]}));
+    add(descriptor('desktop_capture','Capture the locally enabled desktop to a new PNG in the workspace.',{filename:name},['filename'],false),async a=>{
       check(a.filename.endsWith('.png'),'Use PNG filename');return publish(a.filename,await screenshot());
     });
-    add(descriptor('desktop_click','Click coordinates on the explicitly enabled local X11 session.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),async a=>{
+    add(descriptor('desktop_click','Click coordinates on the explicitly enabled local desktop.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),async a=>{
+      if(win)return windowsDesktop('click',{...a,button:a.button??1});
       if(wayland){const moved=await run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});if(moved.code!==0)return moved;return run('ydotool',['click',String([0xC0,0xC2,0xC1][(a.button??1)-1])],{desktop:true});}
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true});
     });
-    add(descriptor('desktop_move','Move pointer in the explicitly enabled X11 session.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),a=>{
+    add(descriptor('desktop_move','Move pointer in the explicitly enabled desktop.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),a=>{
+      if(win)return windowsDesktop('move',a);
       if(wayland)return run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return run('xdotool',['mousemove',String(a.x),String(a.y)],{desktop:true});
     });
-    add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled X11 session.',{text:str(1024)},['text'],false),a=>{
+    add(descriptor('desktop_type','Type bounded literal text in the explicitly enabled desktop.',{text:str(1024)},['text'],false),a=>{
+      if(win)return windowsDesktop('type',a);
       check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return wayland?run('wtype',['--',a.text],{desktop:true}):run('xdotool',['type','--clearmodifiers','--',a.text],{desktop:true});
     });
     add(descriptor('desktop_key','Send one supported navigation key to the locally enabled X11 session.',{key:choice('Escape','Return','Tab','Up','Down','Left','Right','Home','End','Page_Up','Page_Down')},['key'],false),a=>{
+      if(win)return windowsDesktop('key',a);
       check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return wayland?run('wtype',['-k',a.key],{desktop:true}):run('xdotool',['key',a.key],{desktop:true});
     });
   }

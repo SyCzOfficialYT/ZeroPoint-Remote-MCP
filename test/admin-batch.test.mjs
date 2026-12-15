@@ -465,3 +465,16 @@ test('Project-local development profiles, orchestration, and failure gating',{sk
   assert.equal((await c.execute('run_profile',{profile:'check'})).isError,true);
   assert.throws(()=>normalizePolicy({terminal:true,sudoProfiles:true,profiles:[{id:'sudo',executable:'/usr/bin/id',args:['-u'],sudo:true,cwd:'project'}]}));
 });
+
+test('tenant access isolates discovery and invocation, preserves global owner and denies overlap',()=>{
+ const t=[{id:'alice-team',devices:['alice-pc'],members:[{subject:'alice',role:'operator'},{subject:'alice-ro',role:'viewer'}]},{id:'bob-team',devices:['bob-pc'],members:[{subject:'bob',role:'operator'}]}];
+ const p=createAccessPolicy(undefined,'owner',JSON.stringify(t));
+ const ro={annotations:{readOnlyHint:true,destructiveHint:false}},rw={annotations:{readOnlyHint:false,destructiveHint:true}};
+ assert.equal(p.canSeeDevice('alice','alice-pc'),true);assert.equal(p.canSeeDevice('alice','bob-pc'),false);
+ assert.equal(p.canCall('alice','alice-pc__write_file',rw),true);assert.equal(p.canCall('alice','bob-pc__read_file',ro),false);
+ assert.equal(p.canCall('alice-ro','alice-pc__write_file',rw),false);assert.equal(p.canCall('alice-ro','alice-pc__read_file',ro),true);
+ assert.equal(p.canCall('owner','bob-pc__write_file',rw),true);assert.equal(p.canCall('unknown','bob-pc__read_file',ro),false);
+ assert.equal(p.canListDevices('alice'),true);assert.equal(p.canListDevices('unknown'),false);
+ assert.throws(()=>createAccessPolicy(undefined,'owner',JSON.stringify([...t,{id:'duplicate',devices:['bob-pc'],members:[{subject:'other',role:'operator'}]}])));
+ assert.throws(()=>createAccessPolicy(JSON.stringify([{subject:'legacy',tools:['bob-pc__read_file']}]),'owner',JSON.stringify(t)));
+});
