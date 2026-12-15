@@ -6,6 +6,8 @@ umask 077
 revision=f69b98e146ba5a6efc192b092a2bbf918fc3c821
 device=cachyos-admin
 origin=https://mcp.rohnsolutions.synology.me
+enrollment_mode=${1:---manual-enroll}
+[[ "$#" -le 1 && ( "$enrollment_mode" == --manual-enroll || "$enrollment_mode" == --local-enroll ) ]] || { echo "Usage: install-cachyos-admin.sh [--local-enroll|--manual-enroll]" >&2; exit 1; }
 [[ "$(id -u)" != 0 ]] || { echo "Run as the intended non-root user, not sudo." >&2; exit 1; }
 [[ "$(uname -s)" == Linux ]] || { echo "Linux required." >&2; exit 1; }
 repo=$(git rev-parse --show-toplevel)
@@ -97,8 +99,49 @@ if [[ ! -e "$state/.env" && ! -L "$state/.env" ]]; then
   # The existing pairing helper writes a new device-specific file in its cwd.
   # Read the single-use code locally, never from chat or command arguments.
   if [[ ! -e "$state/.env.agent.$device" && ! -L "$state/.env.agent.$device" ]]; then
-    printf '\nOpen %s and issue a new pairing code for %s.\n' "$origin" "$device"
-    (cd "$state" && node "$checkout/scripts/pair.mjs" "$origin" "$device" admin_info,telemetry </dev/tty)
+    if [[ "$enrollment_mode" == --local-enroll ]]; then
+      # Authorize only through the existing owner-only local gateway config.
+      # No browser credentials, OTP or enrollment code are printed or stored.
+      "$node_bin" --input-type=module - "$repo/.env" "$state" "$device" "$origin" <<'LOCAL_ENROLL'
+import {lstatSync, readFileSync, writeFileSync} from 'node:fs';
+import {parseEnv} from 'node:util';
+import {join} from 'node:path';
+const [config,state,id,origin]=process.argv.slice(2);
+const info=lstatSync(config);
+if(!info.isFile()||info.uid!==process.getuid()||(info.mode&0o077)!==0)
+  throw Error('Local gateway .env must be a private owner-only regular file');
+const admin=parseEnv(readFileSync(config,'utf8')).ZP_ADMIN_TOKEN;
+if(!/^[a-f0-9]{64}$/.test(admin||'')) throw Error('Local gateway admin credential is unavailable');
+const file=join(state,'.env.agent.'+id);
+const tokenPattern=/^[a-f0-9]{64}$/;
+async function request(action,body,auth){
+  const r=await fetch('http://127.0.0.1:8787/api/enrollment/'+action,{
+    method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+admin}:{})},
+    body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(10000)
+  });
+  if(!r.ok) throw Error('Local enrollment '+action+' failed: HTTP '+r.status);
+  return r.json();
+}
+const issued=await request('issue',{id},true);
+if(issued.id!==id||!tokenPattern.test(issued.code||''))throw Error('Unexpected enrollment response');
+const paired=await request('redeem',{id,code:issued.code},false);
+if(paired.id!==id||!tokenPattern.test(paired.token||''))throw Error('Unexpected device credential response');
+try{
+  writeFileSync(file,[
+    'ZP_DEVICE_ID='+id,'ZP_DEVICE_TOKEN='+paired.token,
+    'ZP_GATEWAY=wss://'+new URL(origin).host+'/device',
+    'ZP_ALLOWED_TOOLS=admin_info,telemetry'
+  ].join('\n')+'\n',{mode:0o600,flag:'wx'});
+}catch(e){
+  console.error('Device was enrolled but credential publication failed; inspect this new device before retrying.');
+  throw e;
+}
+console.log('Local owner-authorized enrollment completed; device credential stored privately.');
+LOCAL_ENROLL
+    else
+      printf '\nOpen %s and issue a new pairing code for %s.\n' "$origin" "$device"
+      (cd "$state" && node "$checkout/scripts/pair.mjs" "$origin" "$device" admin_info,telemetry </dev/tty)
+    fi
   fi
   [[ -f "$state/.env.agent.$device" && ! -L "$state/.env.agent.$device" && -O "$state/.env.agent.$device" ]]
   # Atomic create-only publication of the new device configuration.
