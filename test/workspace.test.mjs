@@ -13,10 +13,10 @@ test('workspace tool lifecycle, explicit permissions, bounds and traversal',asyn
   await writeFile(join(base,'outside.txt'),'outside');
   await writeFile(join(root,'hello.txt'),'hello world');
   const ro=await createWorkspace(root);
-  assert.equal(ro.tools.length,7);
+  assert.deepEqual(ro.tools.map(t=>t.name).sort(),['workspace_info','list_directory','get_file_info','read_file','read_text_range','read_multiple_files','search_files','search_text'].sort());
   assert.equal((await ro.execute('write_file',{path:'new.txt',content:'x'})).isError,true);
   const rw=await createWorkspace(root,{writable:true});
-  assert.equal(rw.tools.length,10);
+  assert.deepEqual(rw.tools.map(t=>t.name).sort(),[...ro.tools.map(t=>t.name),'create_directory','write_file','replace_file','copy_text_file','apply_text_edits'].sort());
   async function call(n,a){const r=await rw.execute(n,a);assert.notEqual(r.isError,true,JSON.stringify(r));return JSON.parse(r.content[0].text);}
   async function deny(n,a){assert.equal((await rw.execute(n,a)).isError,true,n+' '+JSON.stringify(a));}
   const single=await rw.execute('read_file',{path:'hello.txt'});
