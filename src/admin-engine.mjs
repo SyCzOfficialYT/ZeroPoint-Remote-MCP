@@ -1,9 +1,9 @@
 // P062–P072: locally configured administration backend. No shell evaluation.
 import {spawn} from 'node:child_process';
 import {cpus,totalmem,freemem,loadavg,uptime,platform,arch} from 'node:os';
-import {lstat,realpath,open,link,unlink,statfs,readdir,readFile} from 'node:fs/promises';
+import {lstat,realpath,open,link,unlink,statfs,readdir,readFile,rename} from 'node:fs/promises';
 import {constants} from 'node:fs';
-import {join,resolve,isAbsolute} from 'node:path';
+import {join,resolve,isAbsolute,dirname,relative,sep} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {createPortableBackend} from './portable-agent.mjs';
 
@@ -37,7 +37,7 @@ function names(values,pattern){
 }
 export function normalizePolicy(p={}){
   check(p&&typeof p==='object'&&!Array.isArray(p),'Invalid local policy');
-  check(Object.keys(p).every(k=>['role','diagnostics','profiles','containers','units','desktop','gpu','profileJobs','terminal','sudoProfiles'].includes(k)),'Unknown local policy key');
+  check(Object.keys(p).every(k=>['role','diagnostics','profiles','containers','units','desktop','gpu','profileJobs','terminal','sudoProfiles','jobHistory'].includes(k)),'Unknown local policy key');
   const role=p.role??'viewer';
   check(['viewer','operator'].includes(role),'Invalid local role');
   check(p.diagnostics===undefined||typeof p.diagnostics==='boolean','Invalid diagnostics flag');
@@ -47,6 +47,7 @@ export function normalizePolicy(p={}){
   check(p.terminal===undefined||typeof p.terminal==='boolean','Invalid terminal flag');
   check(p.sudoProfiles===undefined||typeof p.sudoProfiles==='boolean','Invalid sudo flag');
   check(p.sudoProfiles!==true||p.terminal===true,'Sudo requires explicit terminal opt-in');
+  check(p.jobHistory===undefined||typeof p.jobHistory==='boolean','Invalid job history flag');
   const profiles=new Map();
   check(Array.isArray(p.profiles??[])&&(p.profiles??[]).length<=16,'Invalid profiles');
   for(const x of p.profiles??[]){
@@ -61,7 +62,7 @@ export function normalizePolicy(p={}){
     check(x.maxOutputBytes===undefined||Number.isInteger(x.maxOutputBytes)&&x.maxOutputBytes>=MAX_OUT&&x.maxOutputBytes<=2*1024*1024,'Invalid local output limit');
     profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true,interactive:x.interactive===true,maxOutputBytes:x.maxOutputBytes??MAX_OUT});
   }
-  return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,profiles,
+  return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,jobHistory:p.jobHistory===true,profiles,
     containers:names(p.containers??[],/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
     units:names(p.units??[],/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service$/)};
 }
@@ -130,7 +131,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     }finally{sampling=false}
   }
   await sample();const interval=setInterval(()=>void sample().catch(()=>{}),5000);interval.unref();
-  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',scope:'local account, dedicated workspace; no OS privilege granted'}));
+  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',jobHistory:operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux',scope:'local account, dedicated workspace; no OS privilege granted'}));
   add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),()=>history.at(-1));
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
   if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
@@ -170,25 +171,63 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   }
   // P073: optional bounded, non-blocking Linux jobs using only locally approved profiles.
   const jobs=new Map();let closed=false;
-  const jobView=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,error:j.error,bytes:j.bytes,interactive:j.interactive??false,stdinClosed:j.stdinClosed??true,maxOutputBytes:j.maxOutputBytes??MAX_OUT});
+  const jobView=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,error:j.error,bytes:j.bytes,interactive:j.interactive??false,stdinClosed:j.stdinClosed??true,maxOutputBytes:j.maxOutputBytes??MAX_OUT,recovered:j.recovered??false,previousBytes:j.previousBytes??null,outputPersisted:false});
+  let historyQueue=Promise.resolve(),historyError=false,historyPath=null;
+  const jobRecord=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,bytes:j.bytes});
+  if(operator&&policy.profileJobs&&policy.jobHistory&&platform()==='linux'){
+    check(typeof options.historyPath==='string'&&isAbsolute(options.historyPath),'Private local job history path required');
+    const candidate=resolve(options.historyPath),parent=dirname(candidate),parentInfo=await lstat(parent);
+    check(parentInfo.isDirectory()&&!parentInfo.isSymbolicLink()&&(parentInfo.mode&0o077)===0&&await realpath(parent)===parent,'Private history directory required');
+    const rel=relative(canonical,candidate);check(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel),'Job history must be outside workspace');
+    historyPath=candidate;
+    try{
+      const meta=await lstat(historyPath);
+      check(meta.isFile()&&!meta.isSymbolicLink()&&meta.nlink===1&&(meta.mode&0o077)===0&&meta.size<=65536,'Invalid private job history');
+      const saved=JSON.parse(await readFile(historyPath,'utf8'));
+      check(saved.version===1&&Array.isArray(saved.jobs)&&saved.jobs.length<=8,'Invalid job history format');
+      const states=['running','cancelling','succeeded','failed','timed_out','cancelled','interrupted'];
+      for(const row of saved.jobs){
+        check(row&&/^[a-f0-9]{32}$/.test(row.id)&&!jobs.has(row.id)&&typeof row.profile==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(row.profile)&&states.includes(row.state)&&typeof row.startedAt==='string'&&row.startedAt.length<=64&&Number.isInteger(row.bytes)&&row.bytes>=0&&row.bytes<=2*1024*1024,'Invalid persisted job record');
+        const interrupted=row.state==='running'||row.state==='cancelling';
+        jobs.set(row.id,{...jobRecord(row),state:interrupted?'interrupted':row.state,finishedAt:interrupted?new Date().toISOString():row.finishedAt,error:null,bytes:0,previousBytes:row.bytes,chunks:[],interactive:false,stdinClosed:true,maxOutputBytes:MAX_OUT,recovered:true});
+      }
+    }catch(e){if(e.code!=='ENOENT')throw e}
+  }
+  function persistHistory(){
+    if(!historyPath)return Promise.resolve();
+    const records=[...jobs.values()].map(j=>({...jobRecord(j),bytes:j.previousBytes??j.bytes}));
+    const data=JSON.stringify({version:1,jobs:records})+'\n';
+    const target=historyPath;
+    const work=historyQueue.then(async()=>{
+      const temp=target+'.'+randomBytes(8).toString('hex')+'.tmp';
+      const f=await open(temp,'wx',0o600);
+      try{try{await f.writeFile(data);await f.sync()}finally{await f.close()}await rename(temp,target)}
+      finally{await unlink(temp).catch(()=>{})}
+      historyError=false;
+    });
+    historyQueue=work.catch(()=>{historyError=true;console.error('ZeroPoint job history write failed')});
+    return work;
+  }
+  if(historyPath)await persistHistory();
   if(operator&&policy.profileJobs&&ordinaryProfiles.length&&platform()==='linux'){
     const jobId=str(32,'^[a-f0-9]{32}$');
     const getJob=id=>{const j=jobs.get(id);check(j,'Unknown profile job');return j};
     const active=j=>j.state==='running'||j.state==='cancelling';
-    add(descriptor('start_profile_job','Start a locally configured fixed profile without blocking other tool calls. No remote command or arguments.',{profile:name},['profile'],false),a=>{
+    add(descriptor('start_profile_job','Start a locally configured fixed profile without blocking other tool calls. No remote command or arguments.',{profile:name},['profile'],false),async a=>{
       check(!closed,'Backend closing');
       const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');
       check([...jobs.values()].filter(active).length<2,'Profile job capacity reached');
       if(jobs.size>=8){const ended=[...jobs.values()].find(j=>!active(j));check(ended,'Job history full');jobs.delete(ended.id)}
       const j={id:randomBytes(16).toString('hex'),profile:a.profile,state:'running',startedAt:new Date().toISOString(),finishedAt:null,exitCode:null,signal:null,error:null,bytes:0,chunks:[],interactive:p.interactive,stdinClosed:!p.interactive,inputBytes:0,maxOutputBytes:p.maxOutputBytes,child:null,controller:new AbortController()};
       jobs.set(j.id,j);
+      try{await persistHistory()}catch(e){jobs.delete(j.id);throw e}
       const onOutput=b=>{if(j.bytes+b.length<=j.maxOutputBytes){j.chunks.push(Buffer.from(b));j.bytes+=b.length}};
       void Promise.resolve().then(()=>run(p.executable,p.args,{timeout:p.timeoutMs,signal:j.controller.signal,onOutput,interactive:p.interactive,outputLimit:p.maxOutputBytes,onChild:child=>{j.child=child}})).then(r=>{
         j.exitCode=r.code;j.signal=r.signal;j.state=r.code===0?'succeeded':'failed';
-      }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.stdinClosed=true;j.child=null;j.finishedAt=new Date().toISOString()});
+      }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.stdinClosed=true;j.child=null;j.finishedAt=new Date().toISOString();void persistHistory().catch(()=>{})});
       return jobView(j);
     });
-    add(descriptor('list_profile_jobs','List bounded local job history and actual process states.'),()=>({jobs:[...jobs.values()].map(jobView),maxRunning:2,maxHistory:8,maxOutputBytes:2*1024*1024}));
+    add(descriptor('list_profile_jobs','List bounded local job history and actual process states.'),()=>({jobs:[...jobs.values()].map(jobView),maxRunning:2,maxHistory:8,maxOutputBytes:2*1024*1024,historyEnabled:!!historyPath,historyError}));
     add(descriptor('read_profile_job','Read a bounded byte page of merged job output, with exact base64 and UTF-8 preview.',{id:jobId,offset:integer(0,2*1024*1024)},['id']),a=>{
       const j=getJob(a.id),offset=a.offset??0;check(offset<=j.bytes,'Offset exceeds available output');
       const b=Buffer.concat(j.chunks,j.bytes).subarray(offset,offset+8192);
@@ -205,7 +244,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       });
     }
     add(descriptor('cancel_profile_job','Request cancellation of a job started by this agent.',{id:jobId},['id'],false),a=>{
-      const j=getJob(a.id);if(j.state==='running'){j.state='cancelling';j.controller.abort()}return jobView(j);
+      const j=getJob(a.id);if(j.state==='running'){j.state='cancelling';j.controller.abort();void persistHistory().catch(()=>{})}return jobView(j);
     });
   }
   add(descriptor('binary_info','Return size and SHA-256 of a bounded file in the dedicated workspace.',{filename:name},['filename']),async a=>{const b=await binaryRead(a.filename);return {filename:a.filename,bytes:b.length,sha256:digest(b)}});
