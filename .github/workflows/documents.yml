@@ -20,5 +20,13 @@ jobs:
             --tmpfs /documents:rw,noexec,nosuid,size=32m,mode=1777 \
             -v "$PWD/scripts/document-acceptance.mjs:/app/scripts/document-acceptance.mjs:ro" \
             zp-documents-ci node --test scripts/document-acceptance.mjs
+      - name: Revision-checked edit fixtures
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --memory 512m --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD/test/document-edits.py:/tmp/test-edits.py:ro" \
+            --entrypoint python3 zp-documents-ci /tmp/test-edits.py
       - name: Record installed packages
         run: docker run --rm --network none zp-documents-ci dpkg-query -W

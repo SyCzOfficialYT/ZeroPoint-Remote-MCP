@@ -18,3 +18,9 @@ jobs:
         with:
           node-version: '24'
       - run: bash scripts/accept-admin-batch.sh "$(git rev-parse HEAD)"
+
+      - name: Native lifecycle and scoped service tests
+        run: |
+          npm --prefix gateway ci --omit=dev --ignore-scripts --no-audit --no-fund
+          ln -s gateway/node_modules node_modules
+          node --test test/native-update.test.mjs test/native-sessions.test.mjs test/gateway.test.mjs test/portable-agent.test.mjs test/workspace.test.mjs

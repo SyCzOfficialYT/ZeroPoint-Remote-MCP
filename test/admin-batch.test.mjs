@@ -491,3 +491,26 @@ test('desktop extended adapters dispatch bounded Linux controls and release the 
  assert.equal(parse(await b.execute('desktop_key_chord',{keys:['Control_L','c']})).code,0);
  assert.equal((await b.execute('desktop_key_chord',{keys:['unsupported']})).isError,true);
 });
+
+test('service principals are scoped to exact tools and tenant, never global admin',async()=>{
+ const token='f'.repeat(64),hash=createHash('sha256').update(token).digest('hex');
+ const tenant=[{id:'one',devices:['dev-one'],members:[{subject:'alice',role:'operator'}]},{id:'two',devices:['dev-two'],members:[{subject:'bob',role:'operator'}]}];
+ const entry={id:'eve',sha256:hash,tenant:'one',tools:['dev-one__read_file','dev-one__write_file']};
+ const p=createAccessPolicy(undefined,'owner',JSON.stringify(tenant),JSON.stringify([entry]));
+ assert.equal(p.authenticateService(token),'service:eve');assert.equal(p.authenticateService('0'.repeat(64)),null);
+ const ro={annotations:{readOnlyHint:true,destructiveHint:false}},rw={annotations:{readOnlyHint:false,destructiveHint:true}};
+ assert.equal(p.canCall('service:eve','dev-one__read_file',ro),true);
+ assert.equal(p.canCall('service:eve','dev-one__write_file',rw),false);
+ assert.equal(p.canCall('service:eve','dev-two__read_file',ro),false);
+ assert.equal(p.canListDevices('service:eve'),false);assert.equal(p.isOwner('service:eve'),false);
+ assert.ok(!p.subjects.includes('service:eve'));
+ assert.throws(()=>createAccessPolicy(undefined,'owner',JSON.stringify(tenant),JSON.stringify([{...entry,tools:['dev-two__read_file']}])));
+});
+test('Eve does not treat nonzero exit codes or pending jobs as completed work',async()=>{
+ const n='fixture__native_job_start',allowed=new Set([n]),catalog={tools:[{name:n,annotations:{readOnlyHint:false,destructiveHint:true}}]};
+ for(const value of [{state:'running',id:'fixture'},{code:7,state:'failed'}]){
+  const client={listTools:async()=>catalog,callTool:async()=>({content:[{type:'text',text:JSON.stringify(value)}]})};
+  const r=await executeEvePlan(client,[{name:n,arguments:{}}],allowed,{allowWrites:true});
+  assert.equal(r.success,false);assert.equal(r.pending,value.state==='running');
+ }
+});

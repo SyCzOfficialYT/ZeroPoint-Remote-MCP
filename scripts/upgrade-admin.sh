@@ -5,10 +5,10 @@ umask 077
 rev=$1
 [[ "$rev" =~ ^[a-f0-9]{40}$ ]]
 repo=$(git rev-parse --show-toplevel)
-base="$HOME/.local/share/zeropoint/cachyos-admin"
+base="${ZP_ADMIN_BASE:-$HOME/.local/share/zeropoint/cachyos-admin}"
 release="$base/release-$rev"
-stager="$base/checkout/scripts/stage-admin.mjs"
-unit=zeropoint-native-admin.service
+stager="${ZP_STAGER:-$base/checkout/scripts/stage-admin.mjs}"
+unit="${ZP_ADMIN_UNIT:-zeropoint-native-admin.service}"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 exec 9>"$base/upgrade.lock"

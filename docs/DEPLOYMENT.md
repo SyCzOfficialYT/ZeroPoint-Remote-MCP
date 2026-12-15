@@ -15,28 +15,13 @@ Use the enrollment helper to create device configuration files. Set ZP_DEVICES t
 
 Configure the example Caddyfile with your domain and DNS record. Verify a valid TLS chain, disable unauthenticated direct access to port 8787, and use the public origin for clients. Do not mount the Docker socket or host filesystem into the gateway. Prefer restricting public exposure to a trusted network or authenticated ingress where supported by your client.
 
-## 2. Device agent
+## 2. Native device agent
 
-Clone the same repository on each intended device, install trusted Node.js >=22.12 and npm, and securely transfer only its matching .env.agent.DEVICE_ID. Use the read-only tool allowlist first. The agent runs in the foreground; stop it with Ctrl+C.
+Supported targets are Linux, Windows and Android/Termux (no macOS). Use a trusted Node.js >=22.12, Git and npm installation. The independent native stack does not install Desktop Commander.
 
-Linux / macOS:
-    
-    bash scripts/start-agent.sh cachyos
+Pair locally with `node scripts/pair.mjs HTTPS_ORIGIN DEVICE_ID`. Then use the managed native bootstrap and foreground supervisor in [LIFECYCLE.md](LIFECYCLE.md), or `node scripts/install-universal.mjs NEW_DIRECTORY portable` for a simple fixed bundle. Use an existing paired credential only on its matching device. On Linux and Termux restrict private files to mode 0600; on Windows use user-only ACLs. Admin, GUI and terminal capabilities require the matching local policy and OS permissions.
 
-Windows PowerShell:
-
-    .\scripts\start-agent.ps1 -DeviceId h3x
-
-If Windows policy blocks scripts, use the direct Node command after reviewing the script and installing dependencies. Do not disable system security policy. Ensure the credential file ACL permits only the intended local account.
-
-Termux:
-
-    pkg update
-    pkg install nodejs-lts git
-    node --version
-    bash scripts/start-agent.sh termux
-
-Termux is experimental: Android architecture, Node version, storage permissions and native upstream dependencies may prevent operation. Do not grant Android shared storage unless needed. The launchers skip npm lifecycle scripts to avoid unreviewed installation hooks; optional upstream native helpers may need reviewed platform-specific installation before their tools work.
+Linux, Windows and Termux share the same native JavaScript engine; desktop, shell and process backends depend on the platform. Windows and Android remain unverified on real devices.
 
 ## 3. Client connection
 

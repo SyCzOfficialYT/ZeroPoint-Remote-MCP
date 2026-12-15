@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
@@ -17,9 +18,9 @@ async function port() {
 }
 test('gateway authenticates clients and devices, discovers and routes calls', {timeout:30000}, async t=>{
   const p=await port(), base='http://127.0.0.1:'+p;
-  const clientToken='c'.repeat(64), deviceToken='d'.repeat(64), adminToken='a'.repeat(64);
+  const clientToken='c'.repeat(64), deviceToken='d'.repeat(64), adminToken='a'.repeat(64), serviceToken='e'.repeat(64);
   const dir=mkdtempSync(join(tmpdir(),'zp-gateway-'));
-  const child=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,ZP_PUBLIC_URL:'https://mcp.example.com',ZP_BIND:'127.0.0.1',ZP_PORT:String(p),ZP_DEVICES:JSON.stringify({test:deviceToken}),ZP_CLIENT_TOKEN:clientToken,ZP_OAUTH_ISSUER:'',ZP_ADMIN_TOKEN:adminToken,ZP_ENROLLMENT_FILE:join(dir,'registry.json')},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,ZP_PUBLIC_URL:'https://mcp.example.com',ZP_BIND:'127.0.0.1',ZP_PORT:String(p),ZP_DEVICES:JSON.stringify({test:deviceToken}),ZP_CLIENT_TOKEN:clientToken,ZP_SERVICE_POLICY:JSON.stringify([{id:'eve-fixture',sha256:createHash('sha256').update(serviceToken).digest('hex'),tools:['test__echo']}]),ZP_OAUTH_ISSUER:'',ZP_ADMIN_TOKEN:adminToken,ZP_ENROLLMENT_FILE:join(dir,'registry.json')},stdio:['ignore','pipe','pipe']});
   let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
   t.after(async()=>{if(child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}rmSync(dir,{recursive:true,force:true});});
   let ready=false;
@@ -39,7 +40,7 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   const socket=new WebSocket(base.replace('http:','ws:')+'/device',{headers:{Authorization:'Bearer '+deviceToken,'X-ZeroPoint-Device':'test'}});
   t.after(()=>socket.terminate());await once(socket,'open');
   socket.on('message',raw=>{const f=JSON.parse(raw.toString());socket.send(JSON.stringify({type:'result',id:f.id,result:{content:[{type:'text',text:f.args.value}]}}));});
-  socket.send(JSON.stringify({type:'hello',tools:[{name:'echo',description:'Mock device echo; no shell execution',inputSchema:{type:'object',properties:{value:{type:'string'}},required:['value']}}]}));
+  socket.send(JSON.stringify({type:'hello',tools:[{name:'echo',description:'Mock device echo; no shell execution',annotations:{readOnlyHint:true,destructiveHint:false},inputSchema:{type:'object',properties:{value:{type:'string'}},required:['value']}}]}));
   const client=new Client({name:'integration-test',version:'1'});
   const transport=new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+clientToken}}});
   await client.connect(transport);t.after(()=>client.close());
@@ -49,7 +50,13 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   const ping=await client.callTool({name:'ping_device',arguments:{device_id:'test'}});assert.equal(JSON.parse(ping.content[0].text).online,true);
   assert.equal((await client.callTool({name:'ping_device',arguments:{device_id:'unknown'}})).isError,true);
   const r=await client.callTool({name:'test__echo',arguments:{value:'verified'}});assert.equal(r.content[0].text,'verified');
-  const snapshot=await status();assert.equal(snapshot.devices[0].online,true);assert.equal(snapshot.stats.calls,1);assert.equal(snapshot.monthlyQuota,null);
+  const scoped=new Client({name:'service-test',version:'1'});
+  await scoped.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+serviceToken}}}));t.after(()=>scoped.close());
+  assert.deepEqual((await scoped.listTools()).tools.map(t=>t.name),['test__echo']);
+  assert.equal((await scoped.callTool({name:'test__echo',arguments:{value:'service'}})).content[0].text,'service');
+  assert.equal((await scoped.callTool({name:'list_paired_devices',arguments:{}})).isError,true);
+  assert.equal((await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+serviceToken}})).status,403);
+  const snapshot=await status();assert.equal(snapshot.devices[0].online,true);assert.equal(snapshot.stats.calls,2);assert.equal(snapshot.monthlyQuota,null);
   const denied=await client.callTool({name:'test__not_allowed',arguments:{}});assert.equal(denied.isError,true);
   socket.close();await once(socket,'close');
   for(let i=0;i<20;i++){tools=(await client.listTools()).tools;if(!tools.some(x=>x.name==='test__echo'))break;await sleep(100);}

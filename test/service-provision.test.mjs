@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {parseEnv} from 'node:util';
+import {provisionService} from '../scripts/provision-service.mjs';
+import {createAccessPolicy} from '../src/access-policy.mjs';
+test('service provision stores digest separately, preserves existing config and refuses overwrite',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'zp-service-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const gatewayFile=join(root,'gateway.env'),clientFile=join(root,'client.env');
+ await writeFile(gatewayFile,'ZP_PUBLIC_URL=https://example.test\nOTHER=fixture\n',{mode:0o600});
+ const args={gatewayFile,clientFile,id:'eve',tools:['test__telemetry']};
+ const r=await provisionService(args);
+ const client=parseEnv(await readFile(clientFile,'utf8')),raw=await readFile(gatewayFile,'utf8'),env=parseEnv(raw);
+ assert.equal(env.OTHER,'fixture');assert.ok(!raw.includes(client.ZP_EVE_ACCESS_TOKEN));
+ const p=createAccessPolicy(undefined,'owner',undefined,env.ZP_SERVICE_POLICY);
+ assert.equal(p.authenticateService(client.ZP_EVE_ACCESS_TOKEN),'service:eve');
+ assert.equal(await readFile(r.backup,'utf8'),'ZP_PUBLIC_URL=https://example.test\nOTHER=fixture\n');
+ await assert.rejects(provisionService(args));assert.equal(await readFile(gatewayFile,'utf8'),raw);
+});

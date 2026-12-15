@@ -33,7 +33,8 @@ if (issuer) {
   if (!ownerSubject) throw new Error('ZP_OAUTH_OWNER_SUB must identify the authorized owner');
 }
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
-const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY);
+const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
+if([staticToken,adminToken,...devices.values()].some(t=>access.authenticateService(t)))throw Error("Service credentials must be distinct");
 const scope = 'zeropoint:access';
 const live = new Map();
 const lastSeen = new Map();
@@ -49,6 +50,7 @@ const errorResult = text => ({isError:true,content:[{type:'text',text}]});
 async function authorize(req) {
   const token = bearer(req.headers.authorization);
   if (staticToken && equalSecret(token, staticToken)) return 'local-owner';
+  const service=access.authenticateService(token);if(service)return service;
   if (!jwks || !token) return null;
   return verifyAccessToken(token,jwks,{issuer,audience,subjects:access.subjects,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
 }
