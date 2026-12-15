@@ -44,6 +44,12 @@ assert.equal(JSON.parse(await readFile(pointer,'utf8')).directory,a);
 await assert.rejects(stageAdmin(rev,a,repo));
 console.log('[PASS] P070 trusted staging, selection, rollback and tamper rejection');
 JS
+echo "=== Native source syntax and dependency audit ==="
+for file in "$work/source/src/"*.mjs "$work/source/scripts/admin-client.mjs" "$work/source/scripts/dev-profiles.mjs" "$work/source/test/admin-batch.test.mjs"; do
+  node --check "$file"
+done
+npm --prefix "$work/source/gateway" audit --omit=dev --audit-level=high
+echo "[PASS] Native minimal dependency audit (legacy engine audited separately)"
 echo "=== Native admin and isolated X11 acceptance ==="
 docker build -f "$work/source/Dockerfile.admin-test" -t "$tag" "$work/source"
 built=1
@@ -65,5 +71,5 @@ else
   fi
   exit "$status"
 fi
-echo "[PASS] P062-P072 integrated candidate acceptance"
+echo "[PASS] Native admin and development candidate acceptance"
 echo "[INFO] Real Docker/systemd targets and Eve service were not touched. Host deployment remains separate."
