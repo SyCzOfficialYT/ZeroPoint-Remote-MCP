@@ -51,7 +51,7 @@ export function normalizePolicy(p={}){
   const profiles=new Map();
   check(Array.isArray(p.profiles??[])&&(p.profiles??[]).length<=16,'Invalid profiles');
   for(const x of p.profiles??[]){
-    check(x&&Object.keys(x).every(k=>['id','executable','args','timeoutMs','sudo','interactive','maxOutputBytes'].includes(k))&&typeof x.id==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x.id)&&!profiles.has(x.id),'Invalid profile ID');
+    check(x&&Object.keys(x).every(k=>['id','executable','args','timeoutMs','sudo','interactive','maxOutputBytes','cwd','toolchainEnv'].includes(k))&&typeof x.id==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x.id)&&!profiles.has(x.id),'Invalid profile ID');
     check(typeof x.executable==='string'&&isAbsolute(x.executable)&&!x.executable.includes('\0'),'Absolute executable required');
     check(Array.isArray(x.args)&&x.args.length<=32&&x.args.every(v=>typeof v==='string'&&v.length<=1024&&!v.includes('\0')),'Invalid profile arguments');
     check(x.timeoutMs===undefined||Number.isInteger(x.timeoutMs)&&x.timeoutMs>=1000&&x.timeoutMs<=900000,'Invalid local profile timeout');
@@ -60,19 +60,24 @@ export function normalizePolicy(p={}){
     check(x.interactive===undefined||typeof x.interactive==='boolean','Invalid interactive flag');
     check(x.interactive!==true||x.sudo!==true,'Elevated interactive profiles are not supported');
     check(x.maxOutputBytes===undefined||Number.isInteger(x.maxOutputBytes)&&x.maxOutputBytes>=MAX_OUT&&x.maxOutputBytes<=2*1024*1024,'Invalid local output limit');
-    profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true,interactive:x.interactive===true,maxOutputBytes:x.maxOutputBytes??MAX_OUT});
+    const cwd=x.cwd??'.';
+    check(typeof cwd==='string'&&cwd.length<=512&&(cwd==='.'||cwd.split('/').length<=24&&cwd.split('/').every(v=>/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(v)&&!v.endsWith('.'))),'Invalid local profile workspace directory');
+    check(x.toolchainEnv===undefined||typeof x.toolchainEnv==='boolean','Invalid toolchain environment flag');
+    check(x.sudo!==true||cwd==='.'&&x.toolchainEnv!==true,'Elevated profile must not use a workspace directory or toolchain environment');
+    profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true,interactive:x.interactive===true,maxOutputBytes:x.maxOutputBytes??MAX_OUT,cwd,toolchainEnv:x.toolchainEnv===true});
   }
   return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,jobHistory:p.jobHistory===true,profiles,
     containers:names(p.containers??[],/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
     units:names(p.units??[],/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service$/)};
 }
-export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeout=15000,binary=false,signal:abortSignal,onOutput,interactive=false,onChild,outputLimit=MAX_OUT}={}){
+export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeout=15000,binary=false,signal:abortSignal,onOutput,interactive=false,onChild,outputLimit=MAX_OUT,toolchainEnv=false}={}){
   return new Promise((resolve,reject)=>{
     if(abortSignal?.aborted){reject(Error('Command cancelled'));return;}
     const env={PATH:process.env.PATH??'/usr/bin:/bin',LANG:'C.UTF-8'};
     if(process.platform==='win32')env.SystemRoot=process.env.SystemRoot??'C:\\Windows';
     // No pairing tokens, agent config, Docker host override or inherited SSH agent.
     if(desktop)for(const k of ['DISPLAY','XAUTHORITY','HOME'])if(process.env[k])env[k]=process.env[k];
+    if(toolchainEnv)for(const k of ['HOME','CARGO_HOME','RUSTUP_HOME'])if(process.env[k])env[k]=process.env[k];
     const child=spawn(executable,args,{shell:false,windowsHide:true,cwd,env,stdio:[interactive?'pipe':'ignore','pipe','pipe'],detached:process.platform!=='win32'});
     child.stdin?.on('error',()=>{});
     onChild?.(child);
@@ -99,6 +104,15 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const catalog=new Map(),handlers=new Map();
   const add=(d,fn)=>{catalog.set(d.name,d);handlers.set(d.name,fn)};
   const run=(exe,args,opts={})=>exec(exe,args,{cwd:canonical,...opts});
+  async function runProfile(p,opts={}){
+    let cwd=canonical;
+    if(p.sudo)return run('/usr/bin/sudo',['-n','-k','--',p.executable,...p.args],{...opts,cwd:'/'});
+    if(p.cwd!=='.')for(const part of p.cwd.split('/')){
+      cwd=join(cwd,part);const info=await lstat(cwd);
+      check(info.isDirectory()&&!info.isSymbolicLink()&&await realpath(cwd)===cwd,'Invalid profile workspace directory');
+    }
+    return run(p.executable,p.args,{...opts,cwd,toolchainEnv:p.toolchainEnv});
+  }
   const safeName=n=>{check(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(n)&&!/[. ]$/.test(n)&&! /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(n),'Unsafe filename');return join(canonical,n)};
   async function binaryRead(n){
     const p=safeName(n),s=await lstat(p);
@@ -152,7 +166,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   if(operator&&ordinaryProfiles.length){
     add(descriptor('command_profiles','List operator-configured fixed command profile IDs.'),()=>({profiles:ordinaryProfiles.map(([id])=>id)}));
     add(descriptor('run_profile','Execute a locally defined fixed executable and argument list. No remote command text.',{profile:name},['profile'],false),a=>{
-      const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');return run(p.executable,p.args);
+      const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');return runProfile(p);
     });
   }
   // Terminal calls use exact locally approved argv. Sudo authorization remains with the OS.
@@ -160,12 +174,12 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     const approved=[...policy.profiles.values()].filter(p=>!p.sudo||policy.sudoProfiles);
     add(descriptor('terminal_commands','List locally approved exact terminal commands. Never place secrets in profiles.'),()=>({commands:approved.map(p=>({executable:p.executable,args:p.args,sudo:p.sudo})),sudoEnabled:policy.sudoProfiles}));
     add(descriptor('terminal_execute','Execute an exact locally approved command with no shell evaluation. Elevated commands require explicit local sudo policy.',{executable:str(1024),args:{type:'array',maxItems:32,items:{type:'string',maxLength:1024}},sudo:{type:'boolean'}},['executable','args','sudo'],false),async a=>{
-      const p=approved.find(p=>p.executable===a.executable&&p.sudo===a.sudo&&p.args.length===a.args.length&&p.args.every((v,i)=>v===a.args[i]));
-      check(p,'Terminal command not approved');
+      const matches=approved.filter(p=>p.executable===a.executable&&p.sudo===a.sudo&&p.args.length===a.args.length&&p.args.every((v,i)=>v===a.args[i]));
+      check(matches.length===1,'Terminal command not approved or ambiguous');const p=matches[0];
       // -k with a command ignores cached authentication; -n never prompts.
       // No password is accepted or stored. Local sudoers must explicitly authorize the exact operation.
       const opts={timeout:Math.min(p.timeoutMs,15000)};
-      const r=p.sudo?await run('/usr/bin/sudo',['-n','-k','--',p.executable,...p.args],opts):await run(p.executable,p.args,opts);
+      const r=await runProfile(p,opts);
       return {...r,sudo:p.sudo};
     });
   }
@@ -222,7 +236,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       jobs.set(j.id,j);
       try{await persistHistory()}catch(e){jobs.delete(j.id);throw e}
       const onOutput=b=>{if(j.bytes+b.length<=j.maxOutputBytes){j.chunks.push(Buffer.from(b));j.bytes+=b.length}};
-      void Promise.resolve().then(()=>run(p.executable,p.args,{timeout:p.timeoutMs,signal:j.controller.signal,onOutput,interactive:p.interactive,outputLimit:p.maxOutputBytes,onChild:child=>{j.child=child}})).then(r=>{
+      void Promise.resolve().then(()=>runProfile(p,{timeout:p.timeoutMs,signal:j.controller.signal,onOutput,interactive:p.interactive,outputLimit:p.maxOutputBytes,onChild:child=>{j.child=child}})).then(r=>{
         j.exitCode=r.code;j.signal=r.signal;j.state=r.code===0?'succeeded':'failed';
       }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.stdinClosed=true;j.child=null;j.finishedAt=new Date().toISOString();void persistHistory().catch(()=>{})});
       return jobView(j);
