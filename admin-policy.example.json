@@ -6,5 +6,7 @@
   "profiles": [],
   "containers": [],
   "units": [],
-  "profileJobs": false
+  "profileJobs": false,
+  "terminal": false,
+  "sudoProfiles": false
 }
