@@ -4,6 +4,8 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {secureUrl,DEVICE_ID} from '../src/security.mjs';
 import {resolve} from 'node:path';
+import {lstat,readFile} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 const MAX=4*1024*1024,CHUNK=48*1024;
 const check=(x,m)=>{if(!x)throw Error(m)};
@@ -111,11 +113,75 @@ export async function transferLargeFile(client,{source,target,filename,destinati
     throw e;
   }
 }
+// Run an explicitly approved local plan, never automatically retrying uncertain starts.
+export async function runDevelopmentPlan(client,{device,stages,allowed,maxWaitMs=900000,pollMs=1000}){
+  const profileName=x=>typeof x==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x);
+  check(DEVICE_ID.test(device||'')&&allowed instanceof Set&&allowed.size<=16&&[...allowed].every(profileName),'Invalid local plan scope');
+  check(Array.isArray(stages)&&stages.length>=1&&stages.length<=8&&stages.every(s=>Array.isArray(s)&&s.length>=1&&s.length<=2&&new Set(s).size===s.length&&s.every(p=>profileName(p)&&allowed.has(p))),'Plan contains an unapproved profile');
+  check(Number.isInteger(maxWaitMs)&&maxWaitMs>=1000&&maxWaitMs<=900000&&Number.isInteger(pollMs)&&pollMs>=100&&pollMs<=5000,'Invalid plan time limits');
+  const tools=await catalog(client);
+  for(const [name,readOnly] of [['start_profile_job',false],['list_profile_jobs',true],['read_profile_job',true],['cancel_profile_job',false]]){
+    check(tools.get(device+'__'+name)?.annotations?.readOnlyHint===readOnly,'Development capability missing: '+name);
+  }
+  const call=(name,args)=>callJson(client,device+'__'+name,args);
+  const completed=[],terminal=new Set(['succeeded','failed','timed_out','cancelled','interrupted']);
+  const active=new Set(['running','cancelling']);
+  const deadline=Date.now()+maxWaitMs;
+  for(let stage=0;stage<stages.length;stage++){
+    const current=[];
+    try{
+      check(Date.now()<deadline,'Plan deadline exceeded');
+      for(const profile of stages[stage]){
+        const job=await call('start_profile_job',{profile});
+        check(typeof job.id==='string'&&/^[a-f0-9]{32}$/.test(job.id)&&job.profile===profile&&(active.has(job.state)||terminal.has(job.state)),'Invalid job start response; inspect actual state before retrying');
+        current.push({id:job.id,profile,state:job.state});
+      }
+      while(current.some(j=>!terminal.has(j.state))){
+        check(Date.now()<deadline,'Plan deadline exceeded');
+        const list=await call('list_profile_jobs',{});
+        check(Array.isArray(list.jobs),'Invalid job listing');
+        for(const j of current){
+          const observed=list.jobs.find(x=>x.id===j.id);
+          check(observed&&observed.profile===j.profile&&(active.has(observed.state)||terminal.has(observed.state)),'Job state unavailable; inspect before retrying');
+          j.state=observed.state;
+        }
+        // Fail fast between stages; let both known jobs reach a terminal state.
+        if(current.some(j=>!terminal.has(j.state)))await delay(Math.min(pollMs,Math.max(1,deadline-Date.now())));
+      }
+      for(const j of current){
+        const snapshot=await call('read_profile_job',{id:j.id});
+        check(snapshot.id===j.id&&snapshot.state===j.state&&Number.isInteger(snapshot.bytes)&&snapshot.bytes>=0&&snapshot.bytes<=2*1024*1024,'Invalid final job metadata');
+        const tail=snapshot.bytes>8192?await call('read_profile_job',{id:j.id,offset:snapshot.bytes-8192}):snapshot;
+        check(tail.id===j.id&&typeof tail.output==='string'&&Buffer.byteLength(tail.output)<=32768,'Invalid final job output');
+        Object.assign(j,{exitCode:snapshot.exitCode,bytes:snapshot.bytes,outputTail:tail.output,recovered:snapshot.recovered===true});
+      }
+      completed.push({stage:stage+1,jobs:current});
+      if(current.some(j=>j.state!=='succeeded'||j.exitCode!==0))return {success:false,completed,reason:'Job failed; subsequent stages were not started'};
+    }catch(e){
+      for(const j of current.filter(j=>active.has(j.state))){
+        try{const r=await call('cancel_profile_job',{id:j.id});j.state=r.state??'cancellation_requested'}
+        catch{j.state='unknown'}
+      }
+      completed.push({stage:stage+1,jobs:current});
+      return {success:false,completed,reason:'Plan stopped; inspect actual device state before retrying. '+String(e.message).slice(0,200)};
+    }
+  }
+  return {success:true,completed};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const [action,source,target,filename,destination]=process.argv.slice(2);
-  if(!['transfer','transfer-large'].includes(action))throw Error('Usage: admin-client.mjs transfer|transfer-large SOURCE_DEVICE TARGET_DEVICE FILENAME [DESTINATION]');
+  if(!['transfer','transfer-large','profile-plan'].includes(action))throw Error('Usage: admin-client.mjs transfer|transfer-large SOURCE TARGET FILE [DESTINATION] | profile-plan DEVICE PLAN_JSON');
   let c;
-  try{c=await connectAdmin(process.env.ZP_ADMIN_MCP_URL,process.env.ZP_ADMIN_ACCESS_TOKEN);console.log(JSON.stringify(await (action==='transfer-large'?transferLargeFile:transferFile)(c,{source,target,filename,destination})))}
-  catch(e){console.error('Transfer failed; inspect approved source and destination state before retrying');process.exitCode=1}
+  try{
+    c=await connectAdmin(process.env.ZP_ADMIN_MCP_URL,process.env.ZP_ADMIN_ACCESS_TOKEN);
+    if(action==='profile-plan'){
+      const info=await lstat(target);check(info.isFile()&&!info.isSymbolicLink()&&info.size<=65536,'Invalid local plan file');
+      const stages=JSON.parse(await readFile(target,'utf8'));
+      const allowed=new Set(JSON.parse(process.env.ZP_DEV_ALLOWED_PROFILES??'[]'));
+      const r=await runDevelopmentPlan(c,{device:source,stages,allowed});
+      console.log(JSON.stringify(r));if(!r.success)process.exitCode=1;
+    }else console.log(JSON.stringify(await (action==='transfer-large'?transferLargeFile:transferFile)(c,{source,target,filename,destination})));
+  }
+  catch(e){console.error('Operation failed; inspect approved device state before retrying');process.exitCode=1}
   finally{await c?.close().catch(()=>{})}
 }
