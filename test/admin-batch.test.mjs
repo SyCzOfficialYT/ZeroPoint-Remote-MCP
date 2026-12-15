@@ -343,3 +343,23 @@ test('P075 disk-backed artifact transfer exceeds legacy 4 MiB limit and verifies
   assert.equal(viewer.tools.some(x=>x.name==='stream_upload_begin'),false);
   assert.equal(viewer.tools.some(x=>x.name==='stream_download_begin'),true);
 });
+
+test('P075 large transfer client streams real artifacts across distinct local backends',async t=>{
+  const {transferLargeFile}=await import('../scripts/admin-client.mjs');
+  const a=await fixture(t),b=await fixture(t);
+  const bytes=Buffer.alloc(5*1024*1024+5,213);
+  await writeFile(join(a,'payload.bin'),bytes);
+  const src=await createAdminBackend(a),dst=await createAdminBackend(b,{role:'operator'});
+  t.after(async()=>{await src.close();await dst.close()});
+  const devices={source:src,target:dst};
+  const all=Object.entries(devices).flatMap(([id,backend])=>backend.tools.map(x=>({...x,name:id+'__'+x.name})));
+  const client={listTools:async({cursor}={})=>cursor?{tools:all.slice(10)}:{tools:all.slice(0,10),nextCursor:'rest'},
+    callTool:async({name,arguments:a})=>{const [id,n]=name.split('__');return devices[id].execute(n,a)}};
+  const result=await transferLargeFile(client,{source:'source',target:'target',filename:'payload.bin',destination:'output.bin'});
+  assert.equal(result.verified,true);assert.equal(result.sha256,sha(bytes));
+  assert.deepEqual(await readFile(join(b,'output.bin')),bytes);
+  await assert.rejects(transferLargeFile(client,{source:'source',target:'target',filename:'payload.bin',destination:'output.bin'}));
+  await writeFile(join(a,'empty.bin'),'');
+  assert.equal((await transferLargeFile(client,{source:'source',target:'target',filename:'empty.bin'})).bytes,0);
+  assert.equal((await readFile(join(b,'empty.bin'))).length,0);
+});
