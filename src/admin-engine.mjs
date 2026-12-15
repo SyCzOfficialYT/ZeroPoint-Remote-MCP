@@ -25,6 +25,8 @@ function validate(schema,a){
     const p=schema.properties[k];
     if(p.type==='string')check(typeof v==='string'&&v.length>=(p.minLength??0)&&v.length<=(p.maxLength??65536)&&(!p.pattern||new RegExp(p.pattern).test(v))&&(!p.enum||p.enum.includes(v)),'Invalid '+k);
     else if(p.type==='integer')check(Number.isInteger(v)&&v>=p.minimum&&v<=p.maximum,'Invalid '+k);
+    else if(p.type==='boolean')check(typeof v==='boolean','Invalid '+k);
+    else if(p.type==='array')check(Array.isArray(v)&&v.length<=p.maxItems&&v.every(s=>typeof s==='string'&&s.length<=p.items.maxLength&&!s.includes('\0')),'Invalid '+k);
     else check(false,'Unsupported schema');
   }
 }
@@ -34,23 +36,28 @@ function names(values,pattern){
 }
 export function normalizePolicy(p={}){
   check(p&&typeof p==='object'&&!Array.isArray(p),'Invalid local policy');
-  check(Object.keys(p).every(k=>['role','diagnostics','profiles','containers','units','desktop','gpu','profileJobs'].includes(k)),'Unknown local policy key');
+  check(Object.keys(p).every(k=>['role','diagnostics','profiles','containers','units','desktop','gpu','profileJobs','terminal','sudoProfiles'].includes(k)),'Unknown local policy key');
   const role=p.role??'viewer';
   check(['viewer','operator'].includes(role),'Invalid local role');
   check(p.diagnostics===undefined||typeof p.diagnostics==='boolean','Invalid diagnostics flag');
   check(p.desktop===undefined||typeof p.desktop==='boolean','Invalid desktop flag');
   check(p.gpu===undefined||typeof p.gpu==='boolean','Invalid GPU flag');
   check(p.profileJobs===undefined||typeof p.profileJobs==='boolean','Invalid profile jobs flag');
+  check(p.terminal===undefined||typeof p.terminal==='boolean','Invalid terminal flag');
+  check(p.sudoProfiles===undefined||typeof p.sudoProfiles==='boolean','Invalid sudo flag');
+  check(p.sudoProfiles!==true||p.terminal===true,'Sudo requires explicit terminal opt-in');
   const profiles=new Map();
   check(Array.isArray(p.profiles??[])&&(p.profiles??[]).length<=16,'Invalid profiles');
   for(const x of p.profiles??[]){
-    check(x&&Object.keys(x).every(k=>['id','executable','args','timeoutMs'].includes(k))&&typeof x.id==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x.id)&&!profiles.has(x.id),'Invalid profile ID');
+    check(x&&Object.keys(x).every(k=>['id','executable','args','timeoutMs','sudo'].includes(k))&&typeof x.id==='string'&&/^[a-z][a-z0-9_-]{0,31}$/.test(x.id)&&!profiles.has(x.id),'Invalid profile ID');
     check(typeof x.executable==='string'&&isAbsolute(x.executable)&&!x.executable.includes('\0'),'Absolute executable required');
     check(Array.isArray(x.args)&&x.args.length<=32&&x.args.every(v=>typeof v==='string'&&v.length<=1024&&!v.includes('\0')),'Invalid profile arguments');
     check(x.timeoutMs===undefined||Number.isInteger(x.timeoutMs)&&x.timeoutMs>=1000&&x.timeoutMs<=900000,'Invalid local profile timeout');
-    profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000});
+    check(x.sudo===undefined||typeof x.sudo==='boolean','Invalid profile sudo flag');
+    check(x.sudo!==true||p.sudoProfiles===true,'Elevated profile not enabled');
+    profiles.set(x.id,{executable:x.executable,args:[...x.args],timeoutMs:x.timeoutMs??60000,sudo:x.sudo===true});
   }
-  return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,profiles,
+  return {role,diagnostics:p.diagnostics===true,desktop:p.desktop===true,gpu:p.gpu===true,profileJobs:p.profileJobs===true,terminal:p.terminal===true,sudoProfiles:p.sudoProfiles===true,profiles,
     containers:names(p.containers??[],/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
     units:names(p.units??[],/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service$/)};
 }
@@ -117,7 +124,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     }finally{sampling=false}
   }
   await sample();const interval=setInterval(()=>void sample().catch(()=>{}),5000);interval.unref();
-  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',scope:'local account, dedicated workspace; no OS privilege granted'}));
+  add(descriptor('admin_info','List enabled local administration capabilities and release.',{},[]),()=>({engine:'0.6-rc.1',platform:platform(),arch:arch(),role:policy.role,desktop:policy.desktop,containers:[...policy.containers],units:[...policy.units],profiles:[...policy.profiles.keys()],profileJobs:operator&&policy.profileJobs&&platform()==='linux',terminal:operator&&policy.terminal&&platform()==='linux',sudoProfiles:operator&&policy.terminal&&policy.sudoProfiles&&platform()==='linux',scope:'local account, dedicated workspace; no OS privilege granted'}));
   add(descriptor('telemetry','CPU, memory, uptime, load and workspace filesystem metrics.'),()=>history.at(-1));
   add(descriptor('monitor_history','Recent local telemetry samples, nominal five-second interval.',{limit:integer(1,120)}),a=>({samples:history.slice(-(a.limit??30)),intervalMs:5000}));
   if(policy.gpu)add(descriptor('gpu_info','Read AMD Linux DRM GPU telemetry and optional NVIDIA telemetry.'),async()=>{
@@ -134,22 +141,37 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     try{const r=await run('nvidia-smi',['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu','--format=csv,noheader,nounits']);if(r.code===0)nvidia=r.stdout}catch{}
     return {amd,nvidia,available:amd.length>0||nvidia!==null};
   });
-  if(operator&&policy.profiles.size){
-    add(descriptor('command_profiles','List operator-configured fixed command profile IDs.'),()=>({profiles:[...policy.profiles.keys()]}));
+  const ordinaryProfiles=[...policy.profiles].filter(([,p])=>!p.sudo);
+  if(operator&&ordinaryProfiles.length){
+    add(descriptor('command_profiles','List operator-configured fixed command profile IDs.'),()=>({profiles:ordinaryProfiles.map(([id])=>id)}));
     add(descriptor('run_profile','Execute a locally defined fixed executable and argument list. No remote command text.',{profile:name},['profile'],false),a=>{
-      const p=policy.profiles.get(a.profile);check(p,'Profile not approved');return run(p.executable,p.args);
+      const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');return run(p.executable,p.args);
+    });
+  }
+  // Terminal calls use exact locally approved argv. Sudo authorization remains with the OS.
+  if(operator&&policy.terminal&&platform()==='linux'){
+    const approved=[...policy.profiles.values()].filter(p=>!p.sudo||policy.sudoProfiles);
+    add(descriptor('terminal_commands','List locally approved exact terminal commands. Never place secrets in profiles.'),()=>({commands:approved.map(p=>({executable:p.executable,args:p.args,sudo:p.sudo})),sudoEnabled:policy.sudoProfiles}));
+    add(descriptor('terminal_execute','Execute an exact locally approved command with no shell evaluation. Elevated commands require explicit local sudo policy.',{executable:str(1024),args:{type:'array',maxItems:32,items:{type:'string',maxLength:1024}},sudo:{type:'boolean'}},['executable','args','sudo'],false),async a=>{
+      const p=approved.find(p=>p.executable===a.executable&&p.sudo===a.sudo&&p.args.length===a.args.length&&p.args.every((v,i)=>v===a.args[i]));
+      check(p,'Terminal command not approved');
+      // -k with a command ignores cached authentication; -n never prompts.
+      // No password is accepted or stored. Local sudoers must explicitly authorize the exact operation.
+      const opts={timeout:Math.min(p.timeoutMs,15000)};
+      const r=p.sudo?await run('/usr/bin/sudo',['-n','-k','--',p.executable,...p.args],opts):await run(p.executable,p.args,opts);
+      return {...r,sudo:p.sudo};
     });
   }
   // P073: optional bounded, non-blocking Linux jobs using only locally approved profiles.
   const jobs=new Map();let closed=false;
   const jobView=j=>({id:j.id,profile:j.profile,state:j.state,startedAt:j.startedAt,finishedAt:j.finishedAt,exitCode:j.exitCode,signal:j.signal,error:j.error,bytes:j.bytes});
-  if(operator&&policy.profileJobs&&policy.profiles.size&&platform()==='linux'){
+  if(operator&&policy.profileJobs&&ordinaryProfiles.length&&platform()==='linux'){
     const jobId=str(32,'^[a-f0-9]{32}$');
     const getJob=id=>{const j=jobs.get(id);check(j,'Unknown profile job');return j};
     const active=j=>j.state==='running'||j.state==='cancelling';
     add(descriptor('start_profile_job','Start a locally configured fixed profile without blocking other tool calls. No remote command or arguments.',{profile:name},['profile'],false),a=>{
       check(!closed,'Backend closing');
-      const p=policy.profiles.get(a.profile);check(p,'Profile not approved');
+      const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');
       check([...jobs.values()].filter(active).length<2,'Profile job capacity reached');
       if(jobs.size>=8){const ended=[...jobs.values()].find(j=>!active(j));check(ended,'Job history full');jobs.delete(ended.id)}
       const j={id:randomBytes(16).toString('hex'),profile:a.profile,state:'running',startedAt:new Date().toISOString(),finishedAt:null,exitCode:null,signal:null,error:null,bytes:0,chunks:[],controller:new AbortController()};
