@@ -14,3 +14,11 @@ print("[PASS] Natural planning validates exact current catalog and arguments")
 
 assert m.plan("Zeige mir drei laufende Prozesse.",[tool],lambda _:(_ for _ in ()).throw(AssertionError("Model not needed")))[0]["arguments"]["limit"]==3
 print("[PASS] Direct diagnostic route avoids model latency")
+
+def no_model(_):raise AssertionError("Model not required")
+telemetry={"name":"fixture__telemetry","inputSchema":{"type":"object","properties":{},"additionalProperties":False}}
+for q in ["Wie viel Arbeitsspeicher steht momentan zur Verfügung?","Wie hoch ist die CPU-Auslastung?","Zeige mir den freien Speicherplatz."]:
+ assert m.plan(q,[telemetry],no_model)==[{"name":"fixture__telemetry","arguments":{}}]
+# Do not choose an arbitrary device if two devices advertise the same capability.
+assert m.plan("Wie hoch ist die CPU-Auslastung?",[telemetry,{**telemetry,"name":"other__telemetry"}],lambda _:raw("2",{}))[0]["name"]=="other__telemetry"
+print("[PASS] Common diagnostics use live catalog without inference; ambiguous devices are not chosen by shortcut")

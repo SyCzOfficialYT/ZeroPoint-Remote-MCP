@@ -75,6 +75,20 @@ def plan(request,catalog=None,model=None):
             raw=m.group(1)
             count=int(raw) if raw.isdigit() else counts[raw]
             return validate_proposal(json.dumps({"steps":[{"name":names[0],"arguments":{"limit":count}}]}),catalog)
+    # Explicit common diagnostics do not require a generative model.
+    # Only use a unique tool currently granted to this client.
+    routes=[
+      (r"(?:wie viel|wieviel) (?:ram|arbeitsspeicher|speicherplatz) (?:steht (?:momentan |aktuell )?zur verfügung|ist (?:momentan |aktuell )?frei)(?: auf cachyos)?","telemetry"),
+      (r"(?:wie hoch ist (?:die )?|zeige (?:mir )?(?:die )?)(?:aktuelle )?(?:cpu[- ]auslastung|ram[- ]auslastung|speicherauslastung|systemauslastung)(?: auf cachyos)?","telemetry"),
+      (r"(?:zeige|prüfe|checke) (?:mir )?(?:den )?(?:freien speicherplatz|systemstatus|ressourcenstatus)(?: auf cachyos)?","telemetry"),
+      (r"(?:welche (?:programme|anwendungen|skriptwerkzeuge) (?:sind verfügbar|sind installiert|werden erkannt)|zeige (?:mir )?(?:die )?verfügbaren (?:programme|anwendungen))(?: auf cachyos)?","native_capabilities"),
+      (r"(?:welche (?:befehlsprofile|profile) sind verfügbar|zeige (?:mir )?(?:die )?verfügbaren (?:befehlsprofile|profile))(?: auf cachyos)?","command_profiles"),
+    ]
+    for pattern,suffix in routes:
+        if re.fullmatch(pattern,q):
+            names=[n for n in index if n.endswith("__"+suffix) and ("auf cachyos" not in q or n.startswith("cachyos-"))]
+            if len(names)==1:
+                return validate_proposal(json.dumps({"steps":[{"name":names[0],"arguments":{}}]}),catalog)
     # Smaller descriptions and compact IDs reduce context on the CPU model.
     aliases={str(i):t for i,t in enumerate(index.values(),1)}
     tools=[]
