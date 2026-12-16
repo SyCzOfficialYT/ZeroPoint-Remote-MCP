@@ -1,0 +1,22 @@
+--- a/eve_zeropoint_work.py
++++ b/eve_zeropoint_work.py
+@@ -21,6 +21,9 @@
+     return raw
+ 
+ def route(text):
++    from eve_zeropoint_h3x import route as h3x_route
++    selected=h3x_route(text)
++    if selected:return selected
+     text=text.strip()
+     m=PREFIX.match(text)
+     if m:
+--- a/eve_desktop_jobs.py
++++ b/eve_desktop_jobs.py
+@@ -145,6 +145,7 @@
+       msg='Aktuell ist keine laufende Engine-Arbeit bestaetigt. '+('Letzte Diagnose: '+row[1] if row else 'Noch kein Diagnoseergebnis vorhanden.')
+      out={'mode':'status','message':msg}
+ 
++    elif mode=='mcp.inspect':out={'mode':'blocked','message':'Legacy-MCP-Ausführung entfernt. Verwende ZeroPoint: für Diagnosen oder registrierte ZeroPoint-Anwendungen.'}
+     elif mode=='unsupported':out={'mode':'blocked','message':'Dieser Ausfuehrungsauftrag ist noch nicht angebunden. Ich habe keine Aktion ausgefuehrt.'}
+     elif not c.execute('SELECT 1 FROM desktop_worker WHERE id=1 AND seen>?',(now-12,)).fetchone():out={'mode':'blocked','message':'Der Windows-Desktop-Runner ist nicht erreichbar. Es wurde nichts ausgefuehrt.'}
+     elif c.execute("SELECT count(*) FROM desktop_jobs WHERE status='queued'").fetchone()[0]>=20:out={'mode':'blocked','message':'Aufgabenwarteschlange voll (20).'}
