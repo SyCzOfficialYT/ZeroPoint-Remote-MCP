@@ -1,0 +1,6 @@
+[Unit]
+Description=EVE ZeroPoint desktop queue dispatcher
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python %h/.local/share/eve/eve_zeropoint_desktop_dispatch.py
+TimeoutStartSec=150
