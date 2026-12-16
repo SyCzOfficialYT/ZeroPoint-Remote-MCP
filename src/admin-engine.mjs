@@ -361,10 +361,160 @@ export function kwinCursorInside(mapping,box,target){
   const x=cursor.x*sx,y=cursor.y*sy;
   return Math.abs(cursor.x-target.x)<=1&&Math.abs(cursor.y-target.y)<=1&&x>=box.x+2&&x<box.x+box.width-2&&y>=box.y+2&&y<box.y+box.height-2;
 }
+// A stable, non-activating visual indicator. No screenshot contents are retained.
+const overlayLinux=String.raw`#include <QApplication>
+#include <QWindow>
+#include <QBackingStore>
+#include <QPainter>
+#include <QScreen>
+#include <QSocketNotifier>
+#include <QTimer>
+#include <LayerShellQt/Window>
+#include <iostream>
+#include <memory>
+#include <vector>
+class Edge: public QWindow {
+ QBackingStore store{this};
+ void draw(){
+  if(!isExposed())return;
+  store.resize(size());QRegion region(QRect(QPoint(),size()));store.beginPaint(region);
+  QPainter p(store.paintDevice());p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(QRect(QPoint(),size()),Qt::transparent);
+  int w=width(),h=height(),d=22;
+  auto edge=[&](QRect r,QPoint a,QPoint b,QColor c){QLinearGradient g(a,b);c.setAlpha(220);g.setColorAt(0,c);c.setAlpha(95);g.setColorAt(.25,c);c.setAlpha(0);g.setColorAt(1,c);p.fillRect(r,g);};
+  edge(QRect(0,0,w,d),{0,0},{0,d},{55,185,255});
+  edge(QRect(0,h-d,w,d),{0,h},{0,h-d},{152,81,255});
+  edge(QRect(0,0,d,h),{0,0},{d,0},{55,185,255});
+  edge(QRect(w-d,0,d,h),{w,0},{w-d,0},{152,81,255});
+  p.end();store.endPaint();store.flush(region);
+ }
+ public:
+ Edge(QScreen *screen,bool wayland){
+  setTitle("ZeroPoint Visual Session");setScreen(screen);
+  QSurfaceFormat f;f.setAlphaBufferSize(8);setFormat(f);
+  setFlags(Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool|Qt::WindowTransparentForInput|Qt::WindowDoesNotAcceptFocus);
+  if(wayland){
+   auto l=LayerShellQt::Window::get(this);
+   l->setScreen(screen);l->setScope("zeropoint-visual-session");
+   l->setLayer(LayerShellQt::Window::LayerOverlay);
+   l->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+   l->setActivateOnShow(false);l->setExclusiveZone(-1);
+   l->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop)|LayerShellQt::Window::AnchorBottom|LayerShellQt::Window::AnchorLeft|LayerShellQt::Window::AnchorRight);
+   l->setDesiredSize(QSize(0,0));
+  }
+  setGeometry(screen->geometry());show();
+ }
+ void exposeEvent(QExposeEvent*) override{draw();}
+ void resizeEvent(QResizeEvent*) override{draw();}
+};
+int main(int argc,char**argv){
+ QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);
+ bool wayland=QGuiApplication::platformName().contains("wayland");
+ std::vector<std::unique_ptr<Edge>> windows;
+ for(auto s:app.screens())windows.push_back(std::make_unique<Edge>(s,wayland));
+ if(windows.empty())return 1;
+ QSocketNotifier pipe(0,QSocketNotifier::Read);
+ QObject::connect(&pipe,&QSocketNotifier::activated,&app,&QCoreApplication::quit);
+ QTimer::singleShot(600,&app,[&](){for(auto &w:windows)if(!w->isExposed()){app.exit(2);return;}std::cout<<"READY"<<std::endl;});
+ return app.exec();
+}
+`;
+const overlayWindows=String.raw`$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+public class ZPEdge:Form {
+ public static volatile bool Done=false;
+ public static void WatchOwner(){var t=new System.Threading.Thread(()=>{try{Console.In.ReadLine();}finally{Done=true;}});t.IsBackground=true;t.Start();}
+ public ZPEdge(Rectangle bounds) {
+  FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
+  StartPosition=FormStartPosition.Manual; Bounds=bounds;
+  BackColor=Color.Magenta; TransparencyKey=Color.Magenta;
+ }
+ protected override bool ShowWithoutActivation {get{return true;}}
+ protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x80|0x20|0x80000;return p;}}
+ protected override void OnPaint(PaintEventArgs e) {
+  int w=ClientSize.Width,h=ClientSize.Height;
+  for(int i=0;i<18;i++){
+   double a=1-i/18.0;
+   using(var p=new Pen(Color.FromArgb((int)(255*a+255*(1-a)),(int)(55*a+255*(1-a)),(int)(185*a), (int)(255*a+255*(1-a))))){
+    e.Graphics.DrawRectangle(p,i,i,w-1-2*i,h-1-2*i);
+   }
+  }
+ }
+}
+'@
+$forms=@()
+foreach($screen in [Windows.Forms.Screen]::AllScreens){$f=New-Object ZPEdge($screen.Bounds);$f.Show();$forms+= $f}
+if($forms.Count -eq 0){throw 'No interactive monitors'}
+[ZPEdge]::WatchOwner()
+$t=New-Object Windows.Forms.Timer
+$t.Interval=200
+$t.Add_Tick({if([ZPEdge]::Done){[Windows.Forms.Application]::Exit()}})
+$t.Start()
+[Console]::WriteLine('READY')
+[Windows.Forms.Application]::Run()
+`;
+export class VisualSession {
+  constructor({start,grace=5000}={}){this.start=start;this.grace=grace;this.child=null;this.starting=null;this.timer=null;this.active=0;this.closed=false;this.lastError=null;}
+  status(){const visible=!!this.child?.alive();return {active:this.active>0||visible,operations:this.active,indicatorVisible:visible,mode:visible||this.active?this.mode??null:null,lastError:this.lastError};}
+  async acquire(mode){
+    if(this.closed)throw Error('Visual session closed');
+    clearTimeout(this.timer);this.active++;this.mode=mode;
+    let released=false;
+    const release=()=>{if(released)return;released=true;this.active--;if(!this.active&&!this.closed){clearTimeout(this.timer);this.timer=setTimeout(()=>this.stop(),this.grace);this.timer.unref();}};
+    try{
+      if(!this.child?.alive()){
+        if(!this.starting)this.starting=(async()=>{const child=await this.start();if(this.closed){child.stop();throw Error('Visual session closed');}this.child=child;this.lastError=null;})().finally(()=>{this.starting=null;});
+        await this.starting;
+      }
+      if(!this.child?.alive())throw Error('Indicator stopped');
+      return release;
+    }catch(e){this.lastError=String(e.message);release();throw Error('Visual indicator unavailable: '+this.lastError);}
+  }
+  async withSession(mode,fn){const release=await this.acquire(mode);try{return await fn();}finally{release();}}
+  stop(){clearTimeout(this.timer);const c=this.child;this.child=null;if(c)c.stop();}
+  close(){this.closed=true;this.stop();}
+}
+async function startVisualIndicator(){
+  let helperDir=null,helper=null;
+  if(process.platform!=='win32'){
+    helperDir=await mkdtemp(join(tmpdir(),'zp-overlay-'));
+    helper=join(helperDir,'overlay');
+    try{
+      const source=join(helperDir,'overlay.cpp');const f=await open(source,'wx',0o600);try{await f.writeFile(overlayLinux)}finally{await f.close()}
+      const flags=await runFixed('pkg-config',['--cflags','--libs','Qt6Widgets']);
+      check(flags.code===0,'Qt6 development dependencies unavailable');
+      const r=await runFixed('g++',['-std=c++17','-O2','-fPIC',source,'-o',helper,...flags.stdout.trim().split(/\s+/),'-lLayerShellQtInterface'],{timeout:60000});
+      check(r.code===0,'Layer-shell overlay build failed: '+r.stderr.slice(0,1000));
+    }catch(e){await rm(helperDir,{recursive:true,force:true});throw e;}
+  }
+
+  return new Promise((resolve,reject)=>{
+    const win=process.platform==='win32';
+    const exe=win?join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe'):helper;
+    const args=win?['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(overlayWindows,'utf16le').toString('base64')]:[];
+    const env={PATH:process.env.PATH??'/usr/bin:/bin'};
+    for(const k of ['HOME','DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','XDG_CURRENT_DESKTOP','SystemRoot','TEMP','TMP','USERPROFILE'])if(process.env[k])env[k]=process.env[k];
+    if(!win&&env.WAYLAND_DISPLAY)env.QT_QPA_PLATFORM='wayland';
+    const c=spawn(exe,args,{env,windowsHide:true,stdio:['pipe','pipe','pipe']});
+    c.stdin.on('error',()=>{});
+    let ready=false,buf='';
+    const stop=()=>{c.stdin.end();const t=setTimeout(()=>{if(c.exitCode===null)c.kill();},1500);t.unref();};
+    const timer=setTimeout(()=>{stop();reject(Error('Indicator startup timeout'));},8000);
+    c.stderr.resume();
+    c.once('error',e=>{if(helperDir)rm(helperDir,{recursive:true,force:true}).catch(()=>{});clearTimeout(timer);reject(e);});
+    c.once('exit',()=>{if(helperDir)rm(helperDir,{recursive:true,force:true}).catch(()=>{});clearTimeout(timer);if(!ready)reject(Error('Indicator exited before readiness'));});
+    c.stdout.on('data',b=>{if(ready)return;buf+=b.toString();if(buf.length>4096){stop();reject(Error('Unexpected indicator output'));return;}if(buf.split(/\r?\n/).includes('READY')){ready=true;clearTimeout(timer);resolve({stop,alive:()=>c.exitCode===null&&c.signalCode===null});}});
+  });
+}
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
   const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal,applicationAdapters:options.applicationAdapters??{},historyFile:operator&&policy.jobHistory&&options.historyPath?join(dirname(options.historyPath),'native-job-history.json'):null});
+  const visual=new VisualSession({start:options.runner?async()=>({stop(){},alive:()=>true}):startVisualIndicator});
   const canonical=await realpath(root);
   const exec=options.runner??runFixed;
   const catalog=new Map(),handlers=new Map();
@@ -775,7 +925,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
       const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
       const present=async p=>{try{await access(p);return true}catch{return false}};
-      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland||kde,requiresSingleOutput:kde,requiresPointerVerification:kde},windowManagement:{list:!wayland||kde,activate:!wayland||kde,requiresEwmhTools:!win&&!wayland,requiresKwinScripting:kde,requiresPythonGio:kde},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
+      return {visualSession:visual.status(),platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland||kde,requiresSingleOutput:kde,requiresPointerVerification:kde},windowManagement:{list:!wayland||kde,activate:!wayland||kde,requiresEwmhTools:!win&&!wayland,requiresKwinScripting:kde,requiresPythonGio:kde},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
     });
     async function screenshot(){
       if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
@@ -900,7 +1050,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const expiryTimer=setInterval(()=>{if(!closed){queue=queue.then(expireStreams).catch(()=>{})}},30000);expiryTimer.unref();
   return {tools:[...baseTools,...catalog.values()],execute(n,a){
     // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{check(!closed,'Backend closing');if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
+    const task=queue.then(async()=>{try{check(!closed,'Backend closing');if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const handler=()=>handlers.get(n)(a);const result=n.startsWith('desktop_')&&n!=='desktop_status'?await visual.withSession(n,handler):await handler();return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
-  },close(){closed=true;clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
+  },close(){closed=true;visual.close();clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
 }
