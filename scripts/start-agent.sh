@@ -11,7 +11,7 @@ fi
 config=".env.agent.$1"
 [[ -f "$config" && ! -L "$config" ]] || { echo "Missing private agent configuration: $config" >&2; exit 1; }
 chmod 600 "$config"
-if [[ ! -d node_modules/@wonderwhy-er/desktop-commander ]]; then
+if [[ ! -d node_modules/@modelcontextprotocol/sdk ]]; then
   npm ci --ignore-scripts --no-audit --no-fund
 fi
 echo "Starting visible ZeroPoint agent for $1; Ctrl+C disconnects."

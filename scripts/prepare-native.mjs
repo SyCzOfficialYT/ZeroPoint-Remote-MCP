@@ -1,4 +1,4 @@
-// Create a separate native bundle; never install the legacy root dependencies.
+// Create a separate native bundle; use the minimal locked native dependencies.
 import {mkdir,copyFile,writeFile,readFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';

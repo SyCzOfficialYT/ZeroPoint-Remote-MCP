@@ -1,12 +1,12 @@
 # ZeroPoint Remote MCP
 
-Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses the MIT-licensed local [Desktop Commander MCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) as a stdio tool engine; the remote relay is independent. No hosted Desktop Commander subscription or monthly call quota is implemented in ZeroPoint.
+Private, self-hosted remote MCP gateway for explicitly enrolled computers. Uses independent native ZeroPoint workspace, process, document and administration backends. No third-party remote desktop service or monthly call quota is required.
 
 **Status: 0.9.0-rc.1 release candidate (not production-verified), not production-verified.** Do not expose it publicly until integration and security tests pass. No device has been enrolled by this repository.
 
 ## Architecture
 
-AI client -> HTTPS /mcp -> ZeroPoint gateway -> authenticated outbound WSS /device -> local MCP agent -> local stdio Desktop Commander.
+AI client -> HTTPS /mcp -> ZeroPoint gateway -> authenticated outbound WSS /device -> native ZeroPoint agent -> explicitly enabled local backend.
 
 Each device has a unique ID and random token. Tools are discovered from the local engine and namespaced, e.g. h3x__read_file. Agent processes remain running across network reconnects. The agent runs visibly with the launching user's privileges and stops on Ctrl+C. Commands are never replayed automatically.
 
@@ -18,7 +18,7 @@ Requires Node.js >=22.12, a trusted TLS reverse proxy, and a private network or 
 
 Gateway: run node scripts/setup-gateway.mjs https://YOUR-HOST docker (or native) to generate a private .env with separate random tokens, managed enrollment and persistent counters; alternatively copy .env.example to .env and configure it manually. Review the settings, configure Caddy or another TLS reverse proxy using Caddyfile.example, then run node --env-file=.env src/gateway.mjs. Bind to loopback unless using a separately secured container network.
 
-Agent: create a separate private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_TOKEN, ZP_GATEWAY and ZP_ALLOWED_TOOLS (comma-separated actual upstream tool names). Start node --env-file=.env.agent src/agent.mjs. Read-only example: read_file,list_directory,get_file_info. Add other tools deliberately after review. Explicit wildcard opts into the complete local catalog, including tools capable of arbitrary code execution; only use it on a machine you own and intend to administer. Do not run as root or administrator.
+Agent: create a private .env.agent containing ZP_DEVICE_ID, ZP_DEVICE_TOKEN, ZP_GATEWAY, ZP_PORTABLE_WORKSPACE (an existing dedicated directory) and ZP_ALLOWED_TOOLS (comma-separated native tool names). Start node --env-file=.env.agent src/agent.mjs. Default mode is read-only. Example allowlist: read_file,list_directory,get_file_info. ZP_PORTABLE_MODE=write and ZP_PORTABLE_DIAGNOSTICS=enabled are separate explicit controls; the allowlist cannot expand the local mode. Native administration, desktop and job capabilities use the separately configured admin agent, see [Deployment guide](docs/DEPLOYMENT.md). Existing agents must be migrated to native tool names and relative workspace paths; old command and document schemas are not compatible.
 
 Client: connect a Streamable HTTP MCP client to https://YOUR-HOST/mcp, with Authorization: Bearer YOUR_CLIENT_TOKEN if supported. OAuth clients can use an external identity provider with JWT access tokens: set issuer, JWKS, audience and the exact owner subject in ZP_OAUTH_OWNER_SUB; grant the zeropoint:access scope only to the owner. The gateway publishes OAuth protected-resource metadata. An external authorization server must implement the client's registration/authorization requirements (including PKCE). ChatGPT custom connector compatibility and account eligibility have not been tested.
 
@@ -43,17 +43,17 @@ Open the dashboard using the admin token, enter a device ID, and issue a single-
 
 ## Device status dashboard
 
-Open the gateway root URL in your browser. Enter the owner client bearer token (or a suitable OAuth access token) to view online devices, last-seen timestamps, discovered tools, active requests and recorded calls. The token stays in page memory, not browser storage. The UI polls every five seconds; an optional separate admin token enables managed enrollment and revocation. Local engine analytics are disabled by the agent via DESKTOP_COMMANDER_DISABLE_TELEMETRY=1; other upstream network features must be reviewed separately.
+Open the gateway root URL in your browser. Enter the owner client bearer token (or a suitable OAuth access token) to view online devices, last-seen timestamps, discovered tools, active requests and recorded calls. The token stays in page memory, not browser storage. The UI polls every five seconds; an optional separate admin token enables managed enrollment and revocation. Native backends do not start an external stdio engine.
 
 ## Operational notes
 
 - Current implementation is single-owner: authorized client tokens can access all enrolled devices. No per-user ACLs, OAuth device authorization flow, session cancellation, or push tool-list notifications yet.
 - Refresh the client's tool discovery after connecting a device. All tool names are namespaced; exact third-party tool names and remote account tools are not replicated.
-- Local stdio tools may have their own configuration, security controls, telemetry and network behavior. Review upstream settings and dependency behavior before use; no vendor remote pairing command is invoked.
+- Native backends enforce their own local scope, policy and OS permissions. Review allowed tools and application profiles before enabling writes or commands.
 - 16 concurrent calls per device, 8 MiB messages and bounded timeouts are safeguards, not monthly quotas. Timed-out operations may continue locally; inspect before retrying.
 - Audit events log tool name, device, actor, request ID and result status, not arguments or tokens. Static credentials are environment-based; managed device credentials are hashed and persisted. Revoke managed devices through the owner dashboard.
-- Linux, Windows, macOS and Termux require separate integration tests; upstream support varies. Do not assume that native document or terminal functions work on every platform.
-- Use only for authorized systems. Keep TLS certificate verification enabled. Treat a full-access MCP credential as equivalent to a shell login. Prefer restricted OS accounts, upstream allowlists and private network access.
+- Linux, Windows and Termux require separate integration tests; native support varies. Do not assume that native document or terminal functions work on every platform.
+- Use only for authorized systems. Keep TLS certificate verification enabled. Treat a full-access MCP credential as equivalent to a shell login. Prefer restricted OS accounts, local allowlists and private network access.
 
 ## Persistent usage counters
 
@@ -67,8 +67,8 @@ See [the parity matrix](docs/PARITY.md) for verified tool families and outstandi
 
 Dependency lockfiles were generated by GitHub Actions (run 49153668028), independently checksum-verified and committed. CI uses npm ci and fails the dependency audit on high/critical advisories or audit errors. Container image and lower-severity advisories still require release review.
 
-GitHub Actions runs syntax checks and Node tests on Windows and Linux. Tests cover validation and a loopback MCP gateway with a simulated device, not actual command execution on a real device. An additional stdio test checks required upstream tool names, isolated file creation, editing, movement, metadata, process listing and a fixed benign terminal command. CI also checks launcher syntax and builds and smoke-tests the Docker gateway. A Linux CI test now starts the real agent with a temporary trusted TLS certificate, checks a read-only tool call over WSS, rejects writes outside the allowlist and tests reconnection. The extended Linux test also validates the MCP client over HTTPS, including rejection of an untrusted certificate before adding the temporary test CA. The isolated engine test exercises interactive stdin and process output using a bounded child process. The v0.8.0 pipeline passed on Windows/Linux/Docker (run 49152874686). New RC tests cover filename/content search, XLSX and DOCX round trips, PDF extraction and an isolated Keycloak/PostgreSQL PKCE authorization flow. Check the latest CI result; actual production deployment remains unverified. The HTTPS test requires Node 24 (the CI runtime).
+GitHub Actions runs syntax checks and native Node tests on Windows and Linux, a real trusted WSS and HTTPS fixture, Docker gateway smoke tests, native admin acceptance with isolated X11 input and mandatory indicator, and isolated PDF/DOCX/XLSX round trips and revision-checked edits. Dependency audits remain blocking for high/critical advisories and audit failures. Previous legacy-engine tests have been migrated to native scoped workspace, search and fixed diagnostic equivalents; document tests run in the dedicated document container. Actual platform and production capabilities require separate verification.
 
 ## License
 
-The upstream local engine is MIT-licensed (Copyright 2024–2025 Eduard Ruzga and Desktop Commander Contributors); see its original license at https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/LICENSE. ZeroPoint's own code is currently private; no distribution license is granted by this README.
+ZeroPoint's own code is currently private; no distribution license is granted by this README.

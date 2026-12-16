@@ -49,7 +49,7 @@ for file in "$work/source/src/"*.mjs "$work/source/scripts/admin-client.mjs" "$w
   node --check "$file"
 done
 npm --prefix "$work/source/gateway" audit --omit=dev --audit-level=high
-echo "[PASS] Native minimal dependency audit (legacy engine audited separately)"
+echo "[PASS] Native minimal dependency audit"
 echo "=== Native admin and isolated X11 acceptance ==="
 # Classic Docker builders ignore Dockerfile-specific ignore files. Mirror the
 # test allowlist into the root of this disposable, tracked-only build context.
@@ -60,10 +60,13 @@ echo "[PASS] Acceptance build context compatible with classic Docker and BuildKi
 docker build -f "$work/source/Dockerfile.admin-test" -t "$tag" "$work/source"
 built=1
 echo "=== Starting bounded runtime tests (180s overall, 60s per test) ==="
+# The private test container builds the mandatory Qt indicator in tmpdir() at runtime.
+# Docker tmpfs mounts default to noexec unless explicit; permit execution here only.
+# Keep network isolation, read-only root, nosuid/nodev, no-new-privileges and no capabilities.
 if timeout --signal=TERM --kill-after=10s 180s docker run --rm --init \
   --cidfile "$work/container.cid" --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 768m --pids-limit 128 \
-  --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+  --tmpfs /tmp:rw,exec,nosuid,nodev,size=64m,mode=1777 \
   "$tag" xvfb-run -a -e /dev/stderr -s "-screen 0 1280x1024x24 -noreset -nolisten tcp" node --test --test-timeout=60000 test/admin-batch.test.mjs; then
   echo "[PASS] Bounded runtime tests exited successfully"
 else
