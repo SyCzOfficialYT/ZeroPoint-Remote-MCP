@@ -12,7 +12,7 @@ export async function createPortableBackend(root,{mode='readonly',diagnostics=fa
   if(typeof nativeSessions!=='boolean'||(nativeSessions&&mode!=='write'))throw Error('Native terminal requires explicit write mode');
   const native=nativeSessions?createNativeSessions(root,{applicationAdapters,historyFile,visualAcquire}):null;
   const workspace=await createWorkspace(root,{writable:mode==='write'});
-  const processBackend=diagnostics?createProcessBackend():null;
+  const processBackend=diagnostics?createProcessBackend({visualAcquire}):null;
   const info={name:'portable_info',description:'Describe this native portable agent and its explicitly enabled features.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}};
   const processTools=(processBackend?.tools??[]).map(t=>({...t,
     description:t.name==='start_process'?'Start a fixed diagnostic profile under the local agent account. No arbitrary commands.':

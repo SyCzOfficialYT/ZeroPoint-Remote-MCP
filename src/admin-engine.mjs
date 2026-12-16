@@ -459,7 +459,7 @@ $t.Start()
 `;
 export class VisualSession {
   constructor({start,grace=5000}={}){this.start=start;this.grace=grace;this.child=null;this.starting=null;this.timer=null;this.active=0;this.closed=false;this.lastError=null;}
-  status(){const visible=!!this.child?.alive();return {active:this.active>0||visible,operations:this.active,indicatorVisible:visible,mode:visible||this.active?this.mode??null:null,lastError:this.lastError};}
+  status(){const visible=!!this.child?.alive();return {active:this.active>0||visible,operations:this.active,indicatorVisible:visible,mode:visible||this.active?this.mode??null:null,lastError:this.lastError,mandatory:true};}
   async acquire(mode){
     if(this.closed)throw Error('Visual session closed');
     clearTimeout(this.timer);this.active++;this.mode=mode;
@@ -513,8 +513,9 @@ async function startVisualIndicator(){
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
+  const visualRequired=operator&&policy.desktop&&['linux','win32'].includes(platform());
   const visual=new VisualSession({start:options.runner?async()=>({stop(){},alive:()=>true}):startVisualIndicator});
-  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal,applicationAdapters:options.applicationAdapters??{},historyFile:operator&&policy.jobHistory&&options.historyPath?join(dirname(options.historyPath),'native-job-history.json'):null,visualAcquire:operator&&policy.desktop&&['linux','win32'].includes(platform())?mode=>visual.acquire(mode):null});
+  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal,applicationAdapters:options.applicationAdapters??{},historyFile:operator&&policy.jobHistory&&options.historyPath?join(dirname(options.historyPath),'native-job-history.json'):null,visualAcquire:visualRequired?mode=>visual.acquire(mode):null});
   const canonical=await realpath(root);
   const exec=options.runner??runFixed;
   const catalog=new Map(),handlers=new Map(),visualLeases=new Map();
@@ -654,12 +655,13 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       check([...jobs.values()].filter(active).length<2,'Profile job capacity reached');
       if(jobs.size>=8){const ended=[...jobs.values()].find(j=>!active(j));check(ended,'Job history full');jobs.delete(ended.id)}
       const j={id:randomBytes(16).toString('hex'),profile:a.profile,state:'running',startedAt:new Date().toISOString(),finishedAt:null,exitCode:null,signal:null,error:null,bytes:0,chunks:[],interactive:p.interactive,stdinClosed:!p.interactive,inputBytes:0,maxOutputBytes:p.maxOutputBytes,child:null,controller:new AbortController()};
+      const release=visualRequired?await visual.acquire('profile:'+a.profile):()=>{};
       jobs.set(j.id,j);
-      try{await persistHistory()}catch(e){jobs.delete(j.id);throw e}
+      try{await persistHistory()}catch(e){jobs.delete(j.id);release();throw e}
       const onOutput=b=>{if(j.bytes+b.length<=j.maxOutputBytes){j.chunks.push(Buffer.from(b));j.bytes+=b.length}};
       void Promise.resolve().then(()=>runProfile(p,{timeout:p.timeoutMs,signal:j.controller.signal,onOutput,interactive:p.interactive,outputLimit:p.maxOutputBytes,onChild:child=>{j.child=child}})).then(r=>{
         j.exitCode=r.code;j.signal=r.signal;j.state=r.code===0?'succeeded':'failed';
-      }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.stdinClosed=true;j.child=null;j.finishedAt=new Date().toISOString();void persistHistory().catch(()=>{})});
+      }).catch(e=>{j.error=String(e.message).slice(0,512);j.state=j.controller.signal.aborted?'cancelled':j.error.startsWith('Command timeout')?'timed_out':'failed'}).finally(()=>{j.stdinClosed=true;j.child=null;j.finishedAt=new Date().toISOString();release();void persistHistory().catch(()=>{})});
       return jobView(j);
     });
     add(descriptor('list_profile_jobs','List bounded local job history and actual process states.'),()=>({jobs:[...jobs.values()].map(jobView),maxRunning:2,maxHistory:8,maxOutputBytes:2*1024*1024,historyEnabled:!!historyPath,historyError}));
@@ -1064,7 +1066,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const expiryTimer=setInterval(()=>{if(!closed){queue=queue.then(expireStreams).catch(()=>{})}},30000);expiryTimer.unref();
   return {tools:[...baseTools,...catalog.values()],execute(n,a){
     // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{check(!closed,'Backend closing');if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const handler=()=>handlers.get(n)(a);const result=n.startsWith('desktop_')&&n!=='desktop_status'?await visual.withSession(n,handler):await handler();return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
+    const task=queue.then(async()=>{try{check(!closed,'Backend closing');const isBase=baseNames.has(n);if(!isBase){const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);}const handler=async()=>{if(isBase)return await base.execute(n,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result);};return visualRequired?await visual.withSession(n,handler):await handler()}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
   },close(){closed=true;for(const lease of visualLeases.values()){clearTimeout(lease.timer);lease.release();}visualLeases.clear();visual.close();clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
 }

@@ -24,7 +24,7 @@ test('closing during startup disposes the new indicator',async()=>{
  const p=s.acquire('click');s.close();await assert.rejects(p);assert.equal(stopped,true);
 });
 
-import {createNativeSessions} from '../src/process-engine.mjs';
+import {createNativeSessions,createProcessBackend} from '../src/process-engine.mjs';
 import {createAdminBackend} from '../src/admin-engine.mjs';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -46,7 +46,7 @@ test('visual application jobs hold overlay independently of calls, including ove
  assert.equal(get(await b.execute('native_job_status',{id:a.id})).code,0);
  get(await b.execute('native_job_stop',{id:n.id}));await until(()=>held===0);
  const background=get(await b.execute('application_script_start',{adapter:'custom',script:'fixture.mjs',visual:false}));
- assert.equal(background.visual,false);assert.equal(acquired,2);
+ assert.equal(background.visual,true);assert.equal(acquired,3);
  get(await b.execute('native_job_stop',{id:background.id}));
 });
 test('visual job startup failure prevents launch, spawn failure and timeout release references',async t=>{
@@ -68,10 +68,30 @@ test('workflow leases share overlay with desktop calls and are released separate
  t.after(async()=>{await b.close();await rm(root,{recursive:true,force:true})});
  const a=get(await b.execute('visual_session_begin',{duration_ms:5000}));
  const c=get(await b.execute('visual_session_begin',{duration_ms:5000}));
- assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,2);
+ assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,3);
  assert.equal((await b.execute('visual_session_end',{id:'0'.repeat(32)})).isError,true);
  get(await b.execute('visual_session_end',{id:a.id}));
- assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,1);
+ assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,2);
  get(await b.execute('visual_session_end',{id:c.id}));
- assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,0);
+ assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,1);
+});
+
+test('every desktop-enabled admin tool call starts the indicator, not just GUI calls',async t=>{
+ if(!['linux','win32'].includes(process.platform)){t.skip('desktop platform');return;}
+ const root=await mkdtemp(join(tmpdir(),'zp-all-access-'));
+ const b=await createAdminBackend(root,{role:'operator',desktop:true},{runner:async()=>({code:0,stdout:'',stderr:''})});
+ t.after(async()=>{await b.close();await rm(root,{recursive:true,force:true})});
+ await writeFile(join(root,'fixture.txt'),'fixture');
+ get(await b.execute('binary_info',{filename:'fixture.txt'}));
+ const s=get(await b.execute('desktop_status',{})).visualSession;
+ assert.equal(s.indicatorVisible,true);assert.equal(s.mandatory,true);
+});
+
+test('fixed diagnostic jobs retain the indicator until process termination',async t=>{
+ let held=0;const b=createProcessBackend({visualAcquire:async()=>{held++;return ()=>held--}});
+ t.after(()=>b.close());
+ const j=get(await b.execute('start_process',{profile:'wait'}));
+ assert.equal(held,1);
+ get(b.execute('terminate_process',{session_id:j.session_id}));
+ await until(()=>held===0);
 });

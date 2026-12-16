@@ -26,7 +26,7 @@ export const tools=[
 const ok=x=>({content:[{type:'text',text:JSON.stringify(x)}]});
 const fail=x=>({isError:true,content:[{type:'text',text:x}]});
 const check=(x,m)=>{if(!x)throw Error(m);};
-export function createProcessBackend(){
+export function createProcessBackend({visualAcquire=null}={}){
   const sessions=new Map(),catalog=new Map(tools.map(t=>[t.name,t]));
   const view=s=>({session_id:s.id,profile:s.profile,state:s.state,exitCode:s.exitCode,signal:s.signal,bytes:s.output.length,truncated:s.truncated});
   function terminate(s,reason){
@@ -34,7 +34,7 @@ export function createProcessBackend(){
     s.reason=reason;
     s.child.kill('SIGKILL');
   }
-  function start(profile){
+  function start(profile,release=null){
     check(Object.hasOwn(profiles,profile),'Unknown profile');
     check([...sessions.values()].filter(s=>s.state==='running').length<MAX_RUNNING,'Running session limit reached');
     if(sessions.size>=MAX_SESSIONS){
@@ -54,8 +54,9 @@ export function createProcessBackend(){
     };
     child.stdout.on('data',collect);child.stderr.on('data',collect);
     child.stdin.on('error',()=>{});
-    child.on('error',()=>{s.state='failed';clearTimeout(timer);});
-    child.on('close',(code,signal)=>{clearTimeout(timer);s.exitCode=code;s.signal=signal;s.state=s.reason|| (code===0?'exited':'failed');});
+    const finishVisual=()=>{const done=release;release=null;done?.();};
+    child.on('error',()=>{s.state='failed';clearTimeout(timer);finishVisual();});
+    child.on('close',(code,signal)=>{clearTimeout(timer);s.exitCode=code;s.signal=signal;s.state=s.reason|| (code===0?'exited':'failed');finishVisual();});
     return view(s);
   }
   function validate(name,a){
@@ -74,7 +75,10 @@ export function createProcessBackend(){
       validate(name,a);
       if(name==='process_profiles')return ok({profiles:Object.keys(profiles),timeoutMs:TIMEOUT,maxRunning:MAX_RUNNING,maxOutputBytes:MAX_OUTPUT});
       if(name==='runtime_info')return ok({platform:platform(),arch:arch(),uptimeSeconds:uptime(),osTotalMemory:totalmem(),osFreeMemory:freemem(),scope:'isolated runtime; OS metrics may reflect host'});
-      if(name==='start_process')return ok(start(a.profile));
+      if(name==='start_process'){
+        if(!visualAcquire)return ok(start(a.profile));
+        return Promise.resolve().then(()=>visualAcquire('diagnostic:'+a.profile)).then(release=>{try{return ok(start(a.profile,release));}catch(e){release();throw e;}}).catch(e=>fail(String(e.message)));
+      }
       if(name==='list_sessions')return ok([...sessions.values()].map(view));
       const s=sessions.get(a.session_id);check(s,'Unknown session');
       if(name==='read_process_output'){
@@ -113,14 +117,14 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
   const num=(minimum,maximum)=>({type:'integer',minimum,maximum});
   const name={type:'string',pattern:'^zp-[a-f0-9]{12}$'};
   const catalog=[
-    tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime. Set visual=true on an enabled desktop to retain the visible access indicator for the job lifetime.',{executable:str(),args:{type:'array',maxItems:32,items:str()},timeout_ms:num(1000,86400000),cwd:str(),...(visualAcquire?{visual:{type:'boolean'}}:{})},['executable','args'],false),
+    tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime. On a desktop-enabled admin agent, the access indicator remains visible throughout every job.',{executable:str(),args:{type:'array',maxItems:32,items:str()},timeout_ms:num(1000,86400000),cwd:str(),...(visualAcquire?{visual:{type:'boolean'}}:{})},['executable','args'],false),
     tool('native_job_list','List native jobs.',{},[],true),
     tool('native_job_status','Get current state and output offsets of an existing native job.',{id},['id'],true),
     tool('system_process_list','List system processes visible to the local account, including PID and memory where supported. No command arguments or secrets.',{offset:num(0,100000),limit:num(1,200)},[],true),
     tool('system_process_info','Inspect a locally visible process and return a creation identity for safe subsequent termination. No command arguments.',{pid:num(2,2147483647)},['pid'],true),
     tool('system_process_terminate','Terminate one explicitly selected process as the local account. Requires its exact identity from system_process_info; no elevation or automatic process-tree kill.',{pid:num(2,2147483647),identity:str(128),force:{type:'boolean'}},['pid','identity'],false),
     tool('native_capabilities','Detect local application runtimes in PATH and supported standard installation locations.',{},[],true),
-    tool('application_script_start','Start an existing workspace script through a detected built-in or locally configured application adapter. Returns a native job ID; requires the application to be installed and its scripting enabled. Desktop-enabled agents show the visual indicator for application jobs by default (except background Blender); use visual=false for background-only scripts.',{adapter:{type:'string',pattern:'^[a-z][a-z0-9_-]{0,31}$'},script:str(),timeout_ms:num(1000,86400000),...(visualAcquire?{visual:{type:'boolean'}}:{})},['adapter','script'],false),
+    tool('application_script_start','Start an existing workspace script through a detected built-in or locally configured application adapter. Returns a native job ID; requires the application to be installed and its scripting enabled. On a desktop-enabled admin agent, the access indicator remains visible for every application job, including background jobs.',{adapter:{type:'string',pattern:'^[a-z][a-z0-9_-]{0,31}$'},script:str(),timeout_ms:num(1000,86400000),...(visualAcquire?{visual:{type:'boolean'}}:{})},['adapter','script'],false),
     tool('native_job_read','Read output by absolute byte offset; includes base64.',{id,offset:num(0,Number.MAX_SAFE_INTEGER)},['id'],true),
     tool('native_job_write','Write to job stdin or close it.',{id,text:str(16384),eof:{type:'boolean'}},['id','text'],false),
     tool('native_job_stop','Request termination of an agent-owned job.',{id},['id'],false),
@@ -294,7 +298,7 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
     const c=await capabilities(),e=c.executables;
     check(c.adapters[a.adapter],'Application adapter unavailable');
     const common={cwd:base,timeout_ms:a.timeout_ms??3600000};
-    const visualMode=visualAcquire&&(a.visual??(a.adapter!=='blender'))?'application:'+a.adapter:null;
+    const visualMode=visualAcquire?'application:'+a.adapter:null;
     if(custom)return start({...common,executable:custom.executable,args:custom.args.map(v=>v==='{script}'?script:v)},{},visualMode);
     if(a.adapter==='blender')return start({...common,executable:e.blender,args:['--background','--python',script]},{},visualMode);
     const python=e.python3||e.python;
@@ -308,7 +312,7 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
   return {tools:catalog,async execute(n,a){
     try{
       check(!closed,'Backend closed');validate(n,a);
-      if(n==='native_job_start')return ok(await start(a,{},a.visual===true?'native-job':null));
+      if(n==='native_job_start')return ok(await start(a,{},visualAcquire?'native-job':null));
       if(n==='native_job_list')return ok([...jobs.values()].map(view));
       if(n==='native_job_status'){const j=jobs.get(a.id);check(j,'Unknown job');return ok(view(j));}
       if(n==='native_capabilities')return ok(await capabilities());
