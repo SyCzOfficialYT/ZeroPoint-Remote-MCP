@@ -23,7 +23,7 @@ jobs:
         run: |
           npm --prefix gateway ci --omit=dev --ignore-scripts --no-audit --no-fund
           ln -s gateway/node_modules node_modules
-          node --test test/native-update.test.mjs test/native-sessions.test.mjs test/gateway.test.mjs test/portable-agent.test.mjs test/workspace.test.mjs test/live-stream.test.mjs test/tenant-policy.test.mjs test/service-provision.test.mjs
+          node --test test/desktop-ocr.test.mjs test/native-update.test.mjs test/native-sessions.test.mjs test/gateway.test.mjs test/portable-agent.test.mjs test/workspace.test.mjs test/live-stream.test.mjs test/tenant-policy.test.mjs test/service-provision.test.mjs
           python3 test/eve-work-route.py
           python3 test/eve-workflow.py
           python3 test/eve-application-catalog.py

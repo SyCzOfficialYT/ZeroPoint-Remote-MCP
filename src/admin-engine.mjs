@@ -97,6 +97,31 @@ export function runFixed(executable,args,{cwd=process.cwd(),desktop=false,timeou
       resolve({code,signal,stdout:binary?Buffer.concat(out):Buffer.concat(out).toString('utf8'),stderr:Buffer.concat(err).toString('utf8')})});
   });
 }
+// Platform-independent OCR geometry. TSV is untrusted local parser output.
+export function locateDesktopText(tsv,label,width,height,minConfidence=70){
+  check(typeof tsv==='string'&&Buffer.byteLength(tsv)<=256*1024&&typeof label==='string'&&label.trim()&&label.length<=100,'Invalid OCR input');
+  check(Number.isInteger(width)&&Number.isInteger(height)&&width>0&&height>0&&width<=16384&&height<=16384,'Invalid frame dimensions');
+  const words=label.trim().toLowerCase().split(/\s+/u),lines=new Map();
+  for(const line of tsv.split(/\r?\n/)){
+    const c=line.split('\t');if(c[0]!=='5'||c.length!==12||!c[11].trim())continue;
+    const [x,y,w,h,conf]=c.slice(6,11).map(Number);
+    check([x,y,w,h].every(Number.isInteger)&&x>=0&&y>=0&&w>0&&h>0&&x+w<=width&&y+h<=height&&Number.isFinite(conf),'Invalid OCR geometry');
+    const key=c.slice(1,5).join(':');
+    if(!lines.has(key))lines.set(key,[]);
+    lines.get(key).push({text:c[11].trim().toLowerCase(),x,y,w,h,conf});
+  }
+  const matches=[];
+  for(const line of lines.values())for(let i=0;i+words.length<=line.length;i++){
+    const a=line.slice(i,i+words.length);
+    if(!a.every((x,j)=>x.text===words[j]))continue;
+    const x=Math.min(...a.map(v=>v.x)),y=Math.min(...a.map(v=>v.y));
+    const right=Math.max(...a.map(v=>v.x+v.w)),bottom=Math.max(...a.map(v=>v.y+v.h));
+    matches.push({x,y,width:right-x,height:bottom-y,confidence:Math.min(...a.map(v=>v.conf))});
+  }
+  if(matches.length!==1)return {state:matches.length?'ambiguous':'not_found',matches:matches.length};
+  if(matches[0].confidence<minConfidence)return {state:'low_confidence',matches:1};
+  return {state:'unique',matches:1,box:matches[0]};
+}
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
@@ -421,13 +446,16 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing",
         "$a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"'))|ConvertFrom-Json",
         "if(-not [Environment]::UserInteractive){throw 'Interactive desktop required'}",
-        "Add-Type -Name Mouse -Namespace ZP -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern void mouse_event(uint f,uint x,uint y,uint data,System.UIntPtr extra);'",
+        "Add-Type -Name Mouse -Namespace ZP -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern void mouse_event(uint f,uint x,uint y,uint data,System.UIntPtr extra); [System.Runtime.InteropServices.DllImport(\"user32.dll\")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);'",
+        "if([ZP.Mouse]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero){throw 'Physical desktop coordinates unavailable'}",
+        "$screen=[Windows.Forms.SystemInformation]::VirtualScreen",
+        "function Set-ZPPoint([int]$x,[int]$y){if($x -lt 0 -or $y -lt 0 -or $x -ge $screen.Width -or $y -ge $screen.Height){throw 'Point outside capture'};$p=[Drawing.Point]::new(($screen.X+$x),($screen.Y+$y));if(-not ([Windows.Forms.Screen]::AllScreens | Where-Object {$_.Bounds.Contains($p)})){throw 'Point outside monitors'};[Windows.Forms.Cursor]::Position=$p;if([Windows.Forms.Cursor]::Position -ne $p){throw 'Pointer position not confirmed'}}",
         action==='clipboard_get'?"[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::Write([Windows.Forms.Clipboard]::GetText())":
         action==='clipboard_set'?"[Windows.Forms.Clipboard]::SetText([string]$a.text);[Console]::Write('ok')":
         action==='scroll'?"[ZP.Mouse]::mouse_event(2048,0,0,([uint32]([int64]($a.steps*120) -band 4294967295)),[UIntPtr]::Zero);[Console]::Write('ok')":
-        action==='drag'?"[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.x,[int]$a.y);[ZP.Mouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero);try{Start-Sleep -Milliseconds 100;[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.to_x,[int]$a.to_y);Start-Sleep -Milliseconds 100}finally{[ZP.Mouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)};[Console]::Write('ok')":
-        action==='snapshot'?"$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$img=New-Object Drawing.Bitmap($b.Width,$b.Height);$g=[Drawing.Graphics]::FromImage($img);try{$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$m=New-Object IO.MemoryStream;try{$img.Save($m,[Drawing.Imaging.ImageFormat]::Png);[Console]::Write([Convert]::ToBase64String($m.ToArray()))}finally{$m.Dispose()}}finally{$g.Dispose();$img.Dispose()}":
-        action==='move'||action==='click'?"[Windows.Forms.Cursor]::Position=New-Object Drawing.Point([int]$a.x,[int]$a.y);"+(action==='click'?"$down=@(2,32,8)[([int]$a.button)-1];[ZP.Mouse]::mouse_event($down,0,0,0,[UIntPtr]::Zero);[ZP.Mouse]::mouse_event(($down*2),0,0,0,[UIntPtr]::Zero);":"")+"[Console]::Write('ok')":
+        action==='drag'?"Set-ZPPoint $a.x $a.y;[ZP.Mouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero);try{Start-Sleep -Milliseconds 100;Set-ZPPoint $a.to_x $a.to_y;Start-Sleep -Milliseconds 100}finally{[ZP.Mouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)};[Console]::Write('ok')":
+        action==='snapshot'?"$b=$screen;$img=New-Object Drawing.Bitmap($b.Width,$b.Height);$g=[Drawing.Graphics]::FromImage($img);try{$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$m=New-Object IO.MemoryStream;try{$img.Save($m,[Drawing.Imaging.ImageFormat]::Png);[Console]::Write([Convert]::ToBase64String($m.ToArray()))}finally{$m.Dispose()}}finally{$g.Dispose();$img.Dispose()}":
+        action==='move'||action==='click'?"Set-ZPPoint $a.x $a.y;"+(action==='click'?"$down=@(2,32,8)[([int]$a.button)-1];[ZP.Mouse]::mouse_event($down,0,0,0,[UIntPtr]::Zero);[ZP.Mouse]::mouse_event(($down*2),0,0,0,[UIntPtr]::Zero);":"")+"[Console]::Write('ok')":
         action==='type'?"$literal=($a.text -replace '([+^%~(){}\\[\\]])','{$1}');[Windows.Forms.SendKeys]::SendWait($literal);[Console]::Write('ok')":
         "[Windows.Forms.SendKeys]::SendWait('"+keyMap[a.key]+"');[Console]::Write('ok')"
       ].join(';');
@@ -438,7 +466,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
       const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
       const present=async p=>{try{await access(p);return true}catch{return false}};
-      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
+      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
     });
     async function screenshot(){
       if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
@@ -447,7 +475,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
         const temp=await mkdtemp(join(tmpdir(),'zp-desktop-')),file=join(temp,'screen.png');
         try{const r=await run('spectacle',['--background','--fullscreen','--output',file],{desktop:true});check(r.code===0,'KDE capture failed');const st=await lstat(file);check(st.isFile()&&st.size<=MAX_BINARY,'Capture exceeds size limit');const b=await readFile(file);check(b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return b;}finally{await rm(temp,{recursive:true,force:true});}
       }
-      const r=wayland?await run('grim',['-t','png','-'],{desktop:true,binary:true}):await run('import',['-window','root','-resize','1920x1080>','png:-'],{desktop:true,binary:true});
+      const r=wayland?await run('grim',['-t','png','-'],{desktop:true,binary:true}):await run('import',['-window','root','png:-'],{desktop:true,binary:true});
       check(r.code===0&&Buffer.isBuffer(r.stdout)&&r.stdout.length<=MAX_BINARY&&r.stdout.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed');return r.stdout;
     }
     add(descriptor('desktop_snapshot','View the locally enabled interactive desktop as an MCP PNG image.'),async()=>({content:[{type:'image',mimeType:'image/png',data:(await screenshot()).toString('base64')}]}));
@@ -472,6 +500,35 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');return linuxKeyChord([a.key]);
     });
     add(descriptor('desktop_frame_info','Capture a desktop snapshot and return its native dimensions and fingerprint, not image content.'),async()=>{const b=await screenshot();check(b.length>=24,'Invalid PNG');return {width:b.readUInt32BE(16),height:b.readUInt32BE(20),bytes:b.length,sha256:digest(b),capturedAt:new Date().toISOString()};});
+    // OCR is optional and local: install Tesseract with English/German data on the agent.
+    async function readDesktopOCR(frame,label,language){
+      check(frame.length>=24,'Invalid PNG');
+      const width=frame.readUInt32BE(16),height=frame.readUInt32BE(20);
+      check(width>0&&height>0&&width<=16384&&height<=16384&&width*height<=40*1024*1024,'Frame exceeds OCR dimensions');
+      const temp=await mkdtemp(join(tmpdir(),'zp-ocr-')),file=join(temp,'frame.png');
+      try{
+        const f=await open(file,'wx',0o600);try{await f.writeFile(frame)}finally{await f.close()}
+        const exe=process.env.ZP_DESKTOP_OCR_EXECUTABLE??'tesseract';
+        check(exe==='tesseract'||isAbsolute(exe),'Configure an absolute local OCR executable');
+        const r=await run(exe,[file,'stdout','-l',language,'--psm','11','tsv'],{timeout:30000,outputLimit:256*1024});
+        check(r.code===0,'Local OCR unavailable or language missing');
+        return {...locateDesktopText(r.stdout,label,width,height),frameSha256:digest(frame),width,height};
+      }finally{await rm(temp,{recursive:true,force:true})}
+    }
+    const ocrArgs={label:str(100),language:choice('eng','deu','eng+deu')};
+    add(descriptor('desktop_ocr_find','Find a unique complete visible text label using optional local Tesseract. Returns native capture coordinates and frame SHA-256, not raw screen text.',ocrArgs,['label']),async a=>readDesktopOCR(await screenshot(),a.label,a.language??'eng'));
+    add(descriptor('desktop_ocr_click','Click a unique visible text label only when the exact expected frame still matches. Requires configured local OCR and pixel-aligned desktop; verify the result separately.',{...ocrArgs,expected_frame_sha256:sha},['label','expected_frame_sha256'],false),async a=>{
+      check(!wayland,'Wayland coordinate calibration required; use read-only OCR or explicitly calibrated native input');
+      const frame=await screenshot();
+      check(digest(frame)===a.expected_frame_sha256,'Desktop frame changed; inspect again');
+      const hit=await readDesktopOCR(frame,a.label,a.language??'eng');
+      check(hit.state==='unique','OCR target missing, ambiguous or low confidence');
+      check(digest(await screenshot())===hit.frameSha256,'Desktop changed before input; no click');
+      const x=hit.box.x+Math.floor(hit.box.width/2),y=hit.box.y+Math.floor(hit.box.height/2);
+      const r=win?await windowsDesktop('click',{x,y,button:1}):success(await run('xdotool',['mousemove',String(x),String(y),'click','1'],{desktop:true}));
+      check(r.code===0,'Desktop click failed');
+      return {code:0,x,y,frameSha256:hit.frameSha256,postconditionVerified:false};
+    });
     add(descriptor('desktop_scroll','Scroll the active desktop vertically.',{steps:integer(-20,20)},['steps'],false),async a=>{
       if(win)return windowsDesktop('scroll',a);
       check(wayland||process.env.DISPLAY||options.runner,'No local desktop display');
