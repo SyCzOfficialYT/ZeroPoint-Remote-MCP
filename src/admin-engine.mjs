@@ -188,6 +188,66 @@ export function windowsKeyboardCommand(action,args){
   const keys=desktopChordCodes(action==='key'?[args.key]:args.keys,'win32');
   return {data:{keys},script:"Add-Type -TypeDefinition '"+windowsInputType+"';[ZPKeyboard]::Chord([int[]]$a.keys);[Console]::Write('ok')"};
 }
+// Window IDs are scoped to one live desktop session, not permanent application IDs.
+export function windowIdentity(window){
+  return digest(Buffer.from(JSON.stringify([window.id,window.pid,window.title,window.identity??''])));
+}
+export function parseX11ClientIds(text){
+  check(typeof text==='string'&&Buffer.byteLength(text)<=256*1024,'Invalid X11 client listing');
+  const m=/_NET_CLIENT_LIST(?:\(WINDOW\))?: window id #(.*)/i.exec(text);
+  check(m,'EWMH client list unavailable');
+  const values=m[1].trim()?m[1].trim().split(/\s*,\s*/):[];
+  check(values.every(v=>/^0x[0-9a-f]{1,8}$/i.test(v)),'Invalid X11 window ID');
+  const ids=values.map(v=>'0x'+BigInt(v).toString(16));
+  check(new Set(ids).size===ids.length&&!ids.includes('0x0'),'Invalid duplicate or null window');
+  return {ids:ids.slice(0,128),truncated:ids.length>128};
+}
+const windowsWindowType=String.raw`using System;
+using System.Text;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class ZPWindows {
+ public class Window { public string id {get;set;} public int pid {get;set;} public string title {get;set;} public string identity {get;set;} public bool active {get;set;} }
+ delegate bool EnumProc(IntPtr h,IntPtr data);
+ [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f,IntPtr data);
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
+ static Window Describe(IntPtr h) {
+  if(h==IntPtr.Zero||!IsWindowVisible(h))return null;
+  var title=new StringBuilder(513);if(GetWindowText(h,title,title.Capacity)==0)return null;
+  uint pid;GetWindowThreadProcessId(h,out pid);if(pid==0)return null;
+  string start=null;try{using(var p=Process.GetProcessById((int)pid)){start=p.StartTime.ToUniversalTime().Ticks.ToString();}}catch{}
+  var cls=new StringBuilder(257);GetClassName(h,cls,cls.Capacity);
+  return new Window{id="0x"+h.ToInt64().ToString("x"),pid=(int)pid,title=title.ToString(),identity=start==null?"":start+":"+cls.ToString(),active=GetForegroundWindow()==h};
+ }
+ public static Window[] List(){
+  var list=new List<Window>();
+  EnumWindows(delegate(IntPtr h,IntPtr d){var w=Describe(h);if(w!=null)list.Add(w);return list.Count<129;},IntPtr.Zero);
+  return list.ToArray();
+ }
+ public static bool Activate(string id,int pid,string title,string identity){
+  if(String.IsNullOrEmpty(identity))return false;
+  IntPtr h=new IntPtr(Convert.ToInt64(id.Substring(2),16));
+  var w=Describe(h);
+  if(w==null||w.pid!=pid||w.title!=title||w.identity!=identity)return false;
+  if(IsIconic(h))ShowWindowAsync(h,9);
+  if(GetForegroundWindow()!=h)SetForegroundWindow(h);
+  for(int i=0;i<20;i++){if(GetForegroundWindow()==h)return true;System.Threading.Thread.Sleep(50);}
+  return false;
+ }
+}`;
+export function windowsWindowCommand(action,args={}){
+  check(action==='list'||action==='activate','Unsupported window action');
+  const data=Buffer.from(JSON.stringify(args),'utf8').toString('base64');
+  return ["$ErrorActionPreference='Stop'","[Console]::OutputEncoding=[Text.Encoding]::UTF8","if(-not [Environment]::UserInteractive){throw 'Interactive session required'}","$a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+data+"'))|ConvertFrom-Json","Add-Type -TypeDefinition '"+windowsWindowType+"'",action==='list'?"$v=@([ZPWindows]::List());[Console]::Write((ConvertTo-Json -InputObject $v -Compress -Depth 4))":"$ok=[ZPWindows]::Activate([string]$a.id,[int]$a.pid,[string]$a.title,[string]$a.identity);[Console]::Write((ConvertTo-Json -InputObject @{active=$ok} -Compress))"].join(';');
+}
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
@@ -526,10 +586,72 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       const r=await run(exe,['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,timeout:30000,outputLimit:8*1024*1024});
       check(r.code===0,'Windows desktop operation failed');return r;
     }
+    async function windowsWindowCall(action,args={}){
+      const exe=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const script=windowsWindowCommand(action,args);
+      const r=success(await run(exe,['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,timeout:30000,outputLimit:256*1024}));
+      return JSON.parse(r.stdout);
+    }
+    async function x11Active(){
+      const r=success(await run('xprop',['-root','_NET_ACTIVE_WINDOW'],{desktop:true}));
+      const m=/window id # (0x[0-9a-f]+)/i.exec(r.stdout);
+      return m?'0x'+BigInt(m[1]).toString(16):null;
+    }
+    async function listDesktopWindows(){
+      check(!wayland,'Native Wayland window enumeration is compositor-specific and not enabled');
+      if(win){
+        const raw=await windowsWindowCall('list');
+        check(Array.isArray(raw)&&raw.length<=129,'Invalid Windows window inventory');
+        const windows=raw.slice(0,128).map(w=>{
+          check(w&&typeof w.id==='string'&&/^0x[0-9a-f]{1,16}$/.test(w.id)&&Number.isSafeInteger(w.pid)&&w.pid>0&&typeof w.title==='string'&&w.title.length<=512&&typeof w.identity==='string'&&w.identity.length<=300&&typeof w.active==='boolean','Invalid Windows window record');
+          return {...w,identityHash:windowIdentity(w)};
+        });
+        return {backend:'windows-interactive',windows,truncated:raw.length>128};
+      }
+      check(process.env.DISPLAY||options.runner,'No X11 display');
+      const manager=success(await run('xprop',['-root','_NET_SUPPORTING_WM_CHECK'],{desktop:true}));
+      check(/window id # 0x[1-9a-f][0-9a-f]*/i.test(manager.stdout),'EWMH window manager unavailable');
+      const raw=success(await run('xprop',['-root','_NET_CLIENT_LIST'],{desktop:true,outputLimit:256*1024}));
+      const {ids,truncated}=parseX11ClientIds(raw.stdout);
+      const active=await x11Active(),windows=[];
+      // A disappearing window is skipped, never substituted by a different handle.
+      for(let i=0;i<ids.length;i+=8){
+        const group=await Promise.all(ids.slice(i,i+8).map(async id=>{
+          try{
+            const r=await run('xdotool',['getwindowname',id],{desktop:true,timeout:2000});
+            if(r.code!==0)return null;
+            const p=await run('xdotool',['getwindowpid',id],{desktop:true,timeout:2000});
+            const pid=p.code===0&&/^\d+$/.test(p.stdout.trim())?Number(p.stdout.trim()):0;
+            check(Number.isSafeInteger(pid)&&pid>=0,'Invalid X11 PID');
+            const title=r.stdout.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,512);
+            const w={id,pid,title,active:id===active};
+            return {...w,identityHash:windowIdentity(w)};
+          }catch{return null;}
+        }));
+        windows.push(...group.filter(Boolean));
+      }
+      return {backend:'x11-ewmh',windows,truncated:truncated||windows.length!==ids.length};
+    }
+    add(descriptor('desktop_windows','List visible top-level windows with session-scoped IDs and identity hashes on Windows or X11 EWMH. Native Wayland enumeration is not available.'),async()=>listDesktopWindows());
+    add(descriptor('desktop_window_activate','Activate one previously observed window by ID and exact identity hash; confirm foreground state. Does not close or modify the window.',{id:str(18,'^0x[0-9a-f]{1,16}$'),expected_identity_sha256:sha},['id','expected_identity_sha256'],false),async a=>{
+      const list=await listDesktopWindows();
+      const w=list.windows.find(w=>w.id===a.id&&w.identityHash===a.expected_identity_sha256);
+      check(w&&w.pid>0,'Window identity changed or unavailable');
+      if(win){
+        const result=await windowsWindowCall('activate',{id:w.id,pid:w.pid,title:w.title,identity:w.identity});
+        check(result?.active===true,'Windows did not grant foreground activation');
+      }else{
+        success(await run('xdotool',['windowactivate',w.id],{desktop:true,timeout:5000}));
+        let active=false;
+        for(let i=0;i<10;i++){if(await x11Active()===w.id){active=true;break;}await new Promise(r=>setTimeout(r,100));}
+        check(active,'Window manager did not confirm foreground activation');
+      }
+      return {id:w.id,active:true,identityHash:w.identityHash};
+    });
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
       const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
       const present=async p=>{try{await access(p);return true}catch{return false}};
-      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
+      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland},windowManagement:{list:!wayland,activate:!wayland,requiresEwmhTools:!win&&!wayland},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
     });
     async function screenshot(){
       if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
