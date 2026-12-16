@@ -36,6 +36,17 @@ if (!staticToken && !issuer) throw new Error('Configure client authentication');
 const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
 if([staticToken,adminToken,...devices.values()].some(t=>access.authenticateService(t)))throw Error("Service credentials must be distinct");
 const scope = 'zeropoint:access';
+// Explicit host grouping, controlled only by the gateway operator. Never inferred from device names.
+export function parseVisualHosts(value){
+  const raw=JSON.parse(value??'{}');
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length>32)throw Error('Invalid visual host mapping');
+  const map=new Map(Object.entries(raw));
+  for(const [id,indicator] of map){
+    if(!DEVICE_ID.test(id)||typeof indicator!=='string'||!DEVICE_ID.test(indicator)||id===indicator||map.has(indicator))throw Error('Invalid visual host mapping');
+  }
+  return map;
+}
+const visualHosts=parseVisualHosts(env.ZP_VISUAL_HOSTS);
 const live = new Map();
 const lastSeen = new Map();
 const startedAt = Date.now();
@@ -58,10 +69,9 @@ function disconnect(id, device) {
   if (live.get(id) === device) {live.delete(id);lastSeen.set(id,new Date().toISOString());}
   for (const [key, p] of device.pending) { clearTimeout(p.timer); p.resolve(errorResult('Device disconnected; outcome may be unknown. Do not retry mutations blindly.')); device.pending.delete(key); }
 }
-function invoke(id, name, args, actor) {
+function relayCall(id, name, args, actor, internal=false) {
   if(!validToolArguments(args))return errorResult('Tool arguments exceed safe structure limits');
   const d = live.get(id);
-  if (!access.canCall(actor,id+'__'+name,d?.tools.get(name))) return errorResult('Tool not authorized');
   if (!d || d.ws.readyState !== WebSocket.OPEN || !d.tools.has(name)) return errorResult('Device/tool unavailable; refresh tool list');
   if (d.pending.size >= 16) return errorResult('Device busy; concurrency safeguard reached');
   return new Promise(resolve => {
@@ -69,9 +79,9 @@ function invoke(id, name, args, actor) {
     const timer = setTimeout(() => {
       d.pending.delete(key); resolve(errorResult('Request timed out; execution may still be running. Inspect before retrying.'));
     }, 90000);
-    d.pending.set(key, {resolve,timer});
-    metrics.update('call');
-    log('tool_call',{actor,device:id,tool:name,request:key});
+    d.pending.set(key, {resolve,timer,internal});
+    if(!internal)metrics.update('call');
+    log(internal?'visual_indicator_call':'tool_call',{actor,device:id,tool:name,request:key});
     try {
       const frame = JSON.stringify({type:'call',id:key,name,args});
       if (Buffer.byteLength(frame) > MAX_FRAME) throw new Error('Too large');
@@ -80,6 +90,39 @@ function invoke(id, name, args, actor) {
       });
     } catch { d.pending.delete(key); clearTimeout(timer); resolve(errorResult('Unable to send request')); }
   });
+}
+// Internal relay calls are restricted to these two fixed operations on a configured indicator.
+async function indicatorCall(indicator,operation,args){
+  if(![...visualHosts.values()].includes(indicator)||!['visual_session_begin','visual_session_end'].includes(operation))throw Error('Invalid internal indicator operation');
+  return relayCall(indicator,operation,args,'gateway-visual-indicator',true);
+}
+async function invoke(id,name,args,actor){
+  if(!validToolArguments(args))return errorResult('Tool arguments exceed safe structure limits');
+  const d=live.get(id);
+  if(!access.canCall(actor,id+'__'+name,d?.tools.get(name)))return errorResult('Tool not authorized');
+  if(!d||d.ws.readyState!==WebSocket.OPEN||!d.tools.has(name))return errorResult('Device/tool unavailable; refresh tool list');
+  const indicator=visualHosts.get(id);
+  if(!indicator)return relayCall(id,name,args,actor);
+  const started=await indicatorCall(indicator,'visual_session_begin',{duration_ms:150000});
+  let lease;
+  try{
+    if(started.isError||started.content?.length!==1||started.content[0].type!=='text')throw Error('Indicator unavailable');
+    lease=JSON.parse(started.content[0].text);
+    if(!/^[a-f0-9]{32}$/.test(lease.id)||lease.active!==true)throw Error('Indicator did not confirm');
+  }catch{return errorResult('Host access indicator unavailable; target operation not executed');}
+  const release=()=>indicatorCall(indicator,'visual_session_end',{id:lease.id}).catch(()=>{});
+  // A process agent's fixed diagnostic profiles have a 30-second execution bound.
+  // Keep the lease conservatively until that bound has elapsed; no privileged status polling.
+  let deferred=false;
+  try{
+    const result=await relayCall(id,name,args,actor);
+    if(result?.isError&&result.content?.some(c=>/timed out|disconnected|Transport failed|outcome may be unknown/i.test(c.text??''))){
+      deferred=true; // uncertain outcome: lease expires instead of prematurely hiding the indicator
+    }else if(name==='start_process'&&!result?.isError){
+      deferred=true;const timer=setTimeout(()=>{void release();},35000);timer.unref();
+    }
+    return result;
+  }finally{if(!deferred)await release();}
 }
 async function smallJson(req){let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>4096)throw Error('Request too large');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
 function makeMcp(actor) {
@@ -187,7 +230,7 @@ server.on('upgrade',(req,socket,head)=>{
           const p=d.pending.get(f.id);if(!p)return;
           d.pending.delete(f.id);clearTimeout(p.timer);
           p.resolve(f.result && Array.isArray(f.result.content) ? f.result : errorResult('Invalid device response'));
-          metrics.update(f.result?.isError||!Array.isArray(f.result?.content)?'error':'success');lastSeen.set(id,new Date().toISOString());
+          if(!p.internal)metrics.update(f.result?.isError||!Array.isArray(f.result?.content)?'error':'success');lastSeen.set(id,new Date().toISOString());
           log('tool_result',{device:id,request:f.id,error:!!f.result?.isError});
         } else ws.close(1008,'Invalid message');
       } catch {ws.close(1008,'Invalid frame');}
