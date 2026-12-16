@@ -122,6 +122,72 @@ export function locateDesktopText(tsv,label,width,height,minConfidence=70){
   if(matches[0].confidence<minConfidence)return {state:'low_confidence',matches:1};
   return {state:'unique',matches:1,box:matches[0]};
 }
+// Shared key vocabulary. Linux uses evdev codes; Windows uses virtual-key codes.
+const linuxDesktopKeys={Escape:1,Return:28,Tab:15,Up:103,Down:108,Left:105,Right:106,Home:102,End:107,Page_Up:104,Page_Down:109,BackSpace:14,Delete:111,Insert:110,space:57,Control_L:29,Alt_L:56,Shift_L:42,Super_L:125};
+const winDesktopKeys={Escape:27,Return:13,Tab:9,Up:38,Down:40,Left:37,Right:39,Home:36,End:35,Page_Up:33,Page_Down:34,BackSpace:8,Delete:46,Insert:45,space:32,Control_L:162,Alt_L:164,Shift_L:160,Super_L:91};
+for(const [letters,start] of [['qwertyuiop',16],['asdfghjkl',30],['zxcvbnm',44]])for(let i=0;i<letters.length;i++)linuxDesktopKeys[letters[i]]=start+i;
+for(let i=0;i<26;i++)winDesktopKeys[String.fromCharCode(97+i)]=65+i;
+for(let i=0;i<10;i++){linuxDesktopKeys[String(i)]=i===0?11:i+1;winDesktopKeys[String(i)]=48+i;}
+for(let i=1;i<=12;i++){linuxDesktopKeys['F'+i]=i<=10?58+i:76+i;winDesktopKeys['F'+i]=111+i;}
+export function desktopChordCodes(keys,backend){
+  const map=backend==='win32'?winDesktopKeys:backend==='linux'?linuxDesktopKeys:null;
+  check(map&&Array.isArray(keys)&&keys.length>=1&&keys.length<=4&&new Set(keys).size===keys.length&&keys.every(k=>typeof k==='string'&&Object.hasOwn(map,k)),'Unsupported key chord');
+  return keys.map(k=>map[k]);
+}
+export function validateDesktopLiteral(text){
+  check(typeof text==='string'&&text.length>=1&&text.length<=1024&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(text)&&!/[\uD800-\uDFFF]/u.test(text),'Invalid literal text');
+  return text.replace(/\r\n?/g,'\n');
+}
+// SendInput preserves literal Unicode without SendKeys metacharacter interpretation.
+const windowsInputType = String.raw`using System;
+using System.Runtime.InteropServices;
+public static class ZPKeyboard {
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx,dy; public uint mouseData,dwFlags,time; public UIntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort vk,scan; public uint flags,time; public UIntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct HARDWAREINPUT { public uint msg; public ushort low,high; }
+  [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mouse; [FieldOffset(0)] public KEYBDINPUT key; [FieldOffset(0)] public HARDWAREINPUT hardware; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION data; }
+  [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,INPUT[] input,int size);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  static INPUT Key(ushort vk,ushort scan,uint flags) { return new INPUT {type=1,data=new UNION {key=new KEYBDINPUT {vk=vk,scan=scan,flags=flags}}}; }
+  static uint Extended(ushort vk) { return (vk>=33 && vk<=40)||vk==45||vk==46||vk==91?1u:0u; }
+  static void Send(INPUT[] events) {
+    uint sent=SendInput((uint)events.Length,events,Marshal.SizeOf(typeof(INPUT)));
+    if(sent==(uint)events.Length)return;
+    // Release only keys pressed by the partially accepted batch.
+    var pending=new System.Collections.Generic.List<INPUT>();
+    for(int i=0;i<sent;i++){
+      var v=events[i];var k=v.data.key;
+      if((k.flags&2)==0)pending.Add(v);
+      else for(int j=pending.Count-1;j>=0;j--)if(pending[j].data.key.vk==k.vk&&pending[j].data.key.scan==k.scan){pending.RemoveAt(j);break;}
+    }
+    for(int i=pending.Count-1;i>=0;i--){var v=pending[i];v.data.key.flags|=2;SendInput(1,new INPUT[]{v},Marshal.SizeOf(typeof(INPUT)));}
+    throw new InvalidOperationException("Keyboard input not fully accepted");
+  }
+  public static void Chord(int[] keys) {
+    foreach(int k in new int[]{16,17,18,91,92})if((GetAsyncKeyState(k)&0x8000)!=0)throw new InvalidOperationException("Modifier already held");
+    foreach(int k in keys)if((GetAsyncKeyState(k)&0x8000)!=0)throw new InvalidOperationException("Key already held");
+    var events=new INPUT[keys.Length*2];
+    for(int i=0;i<keys.Length;i++){ushort k=(ushort)keys[i];events[i]=Key(k,0,Extended(k));events[events.Length-i-1]=Key(k,0,Extended(k)|2);}
+    Send(events);
+  }
+  public static void Text(string text) {
+    foreach(int k in new int[]{16,17,18,91,92})if((GetAsyncKeyState(k)&0x8000)!=0)throw new InvalidOperationException("Modifier already held");
+    var events=new INPUT[text.Length*2];
+    for(int i=0;i<text.Length;i++){
+      char c=text[i];ushort vk=c==10?(ushort)13:c==9?(ushort)9:(ushort)0;
+      ushort scan=vk==0?(ushort)c:(ushort)0;uint flags=vk==0?4u:0u;
+      events[i*2]=Key(vk,scan,flags);events[i*2+1]=Key(vk,scan,flags|2);
+    }
+    Send(events);
+  }
+}`;
+export function windowsKeyboardCommand(action,args){
+  if(action==='type')return {data:{text:validateDesktopLiteral(args.text)},script:"Add-Type -TypeDefinition '"+windowsInputType+"';[ZPKeyboard]::Text([string]$a.text);[Console]::Write('ok')"};
+  check(action==='key'||action==='chord','Unsupported keyboard action');
+  const keys=desktopChordCodes(action==='key'?[args.key]:args.keys,'win32');
+  return {data:{keys},script:"Add-Type -TypeDefinition '"+windowsInputType+"';[ZPKeyboard]::Chord([int[]]$a.keys);[Console]::Write('ok')"};
+}
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
@@ -429,18 +495,16 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     // Visible interactive desktop only; no permission escalation.
     const win=platform()==='win32',wayland=!!process.env.WAYLAND_DISPLAY&&!options.runner;
     const kde=wayland&&/kde|plasma/i.test(process.env.XDG_CURRENT_DESKTOP??'');
-    const linuxKeys={Escape:1,Return:28,Tab:15,Up:103,Down:108,Left:105,Right:106,Home:102,End:107,Page_Up:104,Page_Down:109,BackSpace:14,Delete:111,space:57,Control_L:29,Alt_L:56,Shift_L:42,Super_L:125,a:30,c:46,v:47,x:45,z:44,s:31,f:33};
-    const buttonCodes=[0,2,1];
     const success=r=>{check(r.code===0,'Desktop operation failed');return r;};
     async function mouseMove(x,y){return success(await run(wayland?'ydotool':'xdotool',wayland?['mousemove','--absolute','-x',String(x),'-y',String(y)]:['mousemove',String(x),String(y)],{desktop:true}));}
     async function linuxKeyChord(keys){
-      check(keys.every(k=>Object.hasOwn(linuxKeys,k))&&new Set(keys).size===keys.length,'Unsupported key chord');
-      if(wayland)return success(await run('ydotool',['key',...keys.map(k=>linuxKeys[k]+':1'),...keys.slice().reverse().map(k=>linuxKeys[k]+':0')],{desktop:true}));
+      const codes=desktopChordCodes(keys,'linux');
+      if(wayland)return success(await run('ydotool',['key',...codes.map(k=>k+':1'),...codes.slice().reverse().map(k=>k+':0')],{desktop:true}));
       return success(await run('xdotool',['key',keys.join('+')],{desktop:true}));
     }
     async function windowsDesktop(action,a={}){
-      const keyMap={Escape:'{ESC}',Return:'{ENTER}',Tab:'{TAB}',Up:'{UP}',Down:'{DOWN}',Left:'{LEFT}',Right:'{RIGHT}',Home:'{HOME}',End:'{END}',Page_Up:'{PGUP}',Page_Down:'{PGDN}',BackSpace:'{BACKSPACE}',Delete:'{DELETE}',space:' ',a:'a',c:'c',v:'v',x:'x',z:'z',s:'s',f:'f'};
-      const encoded=Buffer.from(JSON.stringify(a),'utf8').toString('base64');
+      const keyboard=['type','key','chord'].includes(action)?windowsKeyboardCommand(action,a):null;
+      const encoded=Buffer.from(JSON.stringify(keyboard?keyboard.data:a),'utf8').toString('base64');
       const script=[
         "$ErrorActionPreference='Stop'",
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing",
@@ -456,11 +520,10 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
         action==='drag'?"Set-ZPPoint $a.x $a.y;[ZP.Mouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero);try{Start-Sleep -Milliseconds 100;Set-ZPPoint $a.to_x $a.to_y;Start-Sleep -Milliseconds 100}finally{[ZP.Mouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)};[Console]::Write('ok')":
         action==='snapshot'?"$b=$screen;$img=New-Object Drawing.Bitmap($b.Width,$b.Height);$g=[Drawing.Graphics]::FromImage($img);try{$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$m=New-Object IO.MemoryStream;try{$img.Save($m,[Drawing.Imaging.ImageFormat]::Png);[Console]::Write([Convert]::ToBase64String($m.ToArray()))}finally{$m.Dispose()}}finally{$g.Dispose();$img.Dispose()}":
         action==='move'||action==='click'?"Set-ZPPoint $a.x $a.y;"+(action==='click'?"$down=@(2,32,8)[([int]$a.button)-1];[ZP.Mouse]::mouse_event($down,0,0,0,[UIntPtr]::Zero);[ZP.Mouse]::mouse_event(($down*2),0,0,0,[UIntPtr]::Zero);":"")+"[Console]::Write('ok')":
-        action==='type'?"$literal=($a.text -replace '([+^%~(){}\\[\\]])','{$1}');[Windows.Forms.SendKeys]::SendWait($literal);[Console]::Write('ok')":
-        "[Windows.Forms.SendKeys]::SendWait('"+keyMap[a.key]+"');[Console]::Write('ok')"
+        keyboard?keyboard.script:(()=>{throw Error('Unsupported Windows desktop action')})()
       ].join(';');
       const exe=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-      const r=await run(exe,['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,outputLimit:8*1024*1024});
+      const r=await run(exe,['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{desktop:true,timeout:30000,outputLimit:8*1024*1024});
       check(r.code===0,'Windows desktop operation failed');return r;
     }
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
@@ -554,8 +617,8 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       check(wayland,'X11 clipboard write adapter unavailable; use a locally authorized application');
       return success(await run('wl-copy',['--type','text/plain','--',a.text],{desktop:true}));
     });
-    add(descriptor('desktop_key_chord','Send a bounded key chord on the local Linux desktop.',{keys:{type:'array',maxItems:4,items:{type:'string',maxLength:24}}},['keys'],false),async a=>{
-      check(!win,'Use Windows desktop_key for navigation; Windows chords not yet enabled');check(a.keys.length>0,'Empty chord');return linuxKeyChord(a.keys);
+    add(descriptor('desktop_key_chord','Send a bounded key chord on the locally enabled Windows or Linux desktop.',{keys:{type:'array',maxItems:4,items:{type:'string',maxLength:24}}},['keys'],false),async a=>{
+      if(win)return windowsDesktop('chord',a);return linuxKeyChord(a.keys);
     });
   }
   const baseTools=base.tools.filter(t=>t.name!=='portable_info');

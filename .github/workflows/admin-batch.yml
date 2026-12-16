@@ -23,7 +23,7 @@ jobs:
         run: |
           npm --prefix gateway ci --omit=dev --ignore-scripts --no-audit --no-fund
           ln -s gateway/node_modules node_modules
-          node --test test/desktop-ocr.test.mjs test/native-update.test.mjs test/native-sessions.test.mjs test/gateway.test.mjs test/portable-agent.test.mjs test/workspace.test.mjs test/live-stream.test.mjs test/tenant-policy.test.mjs test/service-provision.test.mjs
+          node --test test/desktop-keyboard.test.mjs test/desktop-ocr.test.mjs test/native-update.test.mjs test/native-sessions.test.mjs test/gateway.test.mjs test/portable-agent.test.mjs test/workspace.test.mjs test/live-stream.test.mjs test/tenant-policy.test.mjs test/service-provision.test.mjs
           python3 test/eve-work-route.py
           python3 test/eve-workflow.py
           python3 test/eve-application-catalog.py
@@ -34,3 +34,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/zp-planner"
           "$RUNNER_TEMP/zp-planner/bin/pip" install jsonschema==4.26.0
           "$RUNNER_TEMP/zp-planner/bin/python" test/eve-natural-plan.py
+  windows-keyboard:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm --prefix gateway ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Junction -Path node_modules -Target (Join-Path $PWD 'gateway/node_modules') | Out-Null
+          node --test test/desktop-keyboard.test.mjs
