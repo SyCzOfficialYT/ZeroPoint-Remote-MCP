@@ -96,13 +96,15 @@ async function indicatorCall(indicator,operation,args){
   if(![...visualHosts.values()].includes(indicator)||!['visual_session_begin','visual_session_end'].includes(operation))throw Error('Invalid internal indicator operation');
   return relayCall(indicator,operation,args,'gateway-visual-indicator',true);
 }
+// Only passive metadata calls of the built-in satellite agents skip the lease.
+const passiveHostCalls=new Set(['probe_status','runtime_info','workspace_info','process_profiles','list_sessions']);
 async function invoke(id,name,args,actor){
   if(!validToolArguments(args))return errorResult('Tool arguments exceed safe structure limits');
   const d=live.get(id);
   if(!access.canCall(actor,id+'__'+name,d?.tools.get(name)))return errorResult('Tool not authorized');
   if(!d||d.ws.readyState!==WebSocket.OPEN||!d.tools.has(name))return errorResult('Device/tool unavailable; refresh tool list');
   const indicator=visualHosts.get(id);
-  if(!indicator)return relayCall(id,name,args,actor);
+  if(!indicator||passiveHostCalls.has(name))return relayCall(id,name,args,actor);
   const started=await indicatorCall(indicator,'visual_session_begin',{duration_ms:150000});
   let lease;
   try{

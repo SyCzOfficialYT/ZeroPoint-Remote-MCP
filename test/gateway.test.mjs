@@ -80,7 +80,7 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
 test('host indicator wraps mapped device calls without broadening caller permissions',{timeout:30000},async t=>{
  const p=await port(),base='http://127.0.0.1:'+p;
  const owner='a'.repeat(64),targetToken='b'.repeat(64),indicatorToken='c'.repeat(64),service='d'.repeat(64);
- const child=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,ZP_PUBLIC_URL:'https://mcp.example.com',ZP_BIND:'127.0.0.1',ZP_PORT:String(p),ZP_DEVICES:JSON.stringify({target:targetToken,desktop:indicatorToken}),ZP_CLIENT_TOKEN:owner,ZP_SERVICE_POLICY:JSON.stringify([{id:'scoped',sha256:createHash('sha256').update(service).digest('hex'),tools:['target__echo']}]),ZP_OAUTH_ISSUER:'',ZP_ADMIN_TOKEN:'',ZP_ENROLLMENT_FILE:'',ZP_VISUAL_HOSTS:JSON.stringify({target:'desktop'})},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,ZP_PUBLIC_URL:'https://mcp.example.com',ZP_BIND:'127.0.0.1',ZP_PORT:String(p),ZP_DEVICES:JSON.stringify({target:targetToken,desktop:indicatorToken}),ZP_CLIENT_TOKEN:owner,ZP_SERVICE_POLICY:JSON.stringify([{id:'scoped',sha256:createHash('sha256').update(service).digest('hex'),tools:['target__echo','target__probe_status']}]),ZP_OAUTH_ISSUER:'',ZP_ADMIN_TOKEN:'',ZP_ENROLLMENT_FILE:'',ZP_VISUAL_HOSTS:JSON.stringify({target:'desktop'})},stdio:['ignore','pipe','pipe']});
  let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
  t.after(async()=>{if(child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}});
  for(let i=0;i<100;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}await sleep(100);}
@@ -94,13 +94,15 @@ test('host indicator wraps mapped device calls without broadening caller permiss
  const schema={type:'object',properties:{},additionalProperties:false};
  const result=v=>({content:[{type:'text',text:JSON.stringify(v)}]});
  const indicator=await connect('desktop',indicatorToken,[{name:'visual_session_begin',inputSchema:{type:'object',properties:{duration_ms:{type:'integer'}},required:['duration_ms']}},{name:'visual_session_end',inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id']}}],f=>failIndicator?{isError:true,content:[{type:'text',text:'not visible'}]}:result(f.name.endsWith('begin')?{id:'1'.repeat(32),active:true}:{released:true}));
- await connect('target',targetToken,[{name:'echo',description:'fixture',annotations:{readOnlyHint:true,destructiveHint:false},inputSchema:schema}],()=>result({ok:true}));
+ await connect('target',targetToken,[{name:'probe_status',description:'status',annotations:{readOnlyHint:true,destructiveHint:false},inputSchema:schema},{name:'echo',description:'fixture',annotations:{readOnlyHint:true,destructiveHint:false},inputSchema:schema}],()=>result({ok:true}));
  const client=new Client({name:'scoped-visual-test',version:'1'});
  await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+service}}}));t.after(()=>client.close());
  for(let i=0;i<30;i++){if((await client.listTools()).tools.some(x=>x.name==='target__echo'))break;await sleep(100);}
- assert.deepEqual((await client.listTools()).tools.map(x=>x.name),['target__echo']);
+ assert.deepEqual((await client.listTools()).tools.map(x=>x.name).sort(),['target__echo','target__probe_status']);
  assert.equal((await client.callTool({name:'desktop__visual_session_begin',arguments:{duration_ms:150000}})).isError,true);
  assert.deepEqual(events,[]);
+ assert.equal((await client.callTool({name:'target__probe_status',arguments:{}})).isError,undefined);
+ assert.deepEqual(events,['probe_status']);events.length=0;
  const r=await client.callTool({name:'target__echo',arguments:{}});
  assert.equal(r.isError,undefined,logs);assert.deepEqual(events,['visual_session_begin','echo','visual_session_end']);
  failIndicator=true;events.length=0;

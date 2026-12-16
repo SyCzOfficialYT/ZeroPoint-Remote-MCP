@@ -68,23 +68,30 @@ test('workflow leases share overlay with desktop calls and are released separate
  t.after(async()=>{await b.close();await rm(root,{recursive:true,force:true})});
  const a=get(await b.execute('visual_session_begin',{duration_ms:5000}));
  const c=get(await b.execute('visual_session_begin',{duration_ms:5000}));
- assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,3);
+ assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,2);
  assert.equal((await b.execute('visual_session_end',{id:'0'.repeat(32)})).isError,true);
  get(await b.execute('visual_session_end',{id:a.id}));
- assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,2);
- get(await b.execute('visual_session_end',{id:c.id}));
  assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,1);
+ get(await b.execute('visual_session_end',{id:c.id}));
+ assert.equal(get(await b.execute('desktop_status',{})).visualSession.operations,0);
 });
 
-test('every desktop-enabled admin tool call starts the indicator, not just GUI calls',async t=>{
+test('passive status and telemetry stay idle while live file access starts the indicator',async t=>{
  if(!['linux','win32'].includes(process.platform)){t.skip('desktop platform');return;}
  const root=await mkdtemp(join(tmpdir(),'zp-all-access-'));
  const b=await createAdminBackend(root,{role:'operator',desktop:true},{runner:async()=>({code:0,stdout:'',stderr:''})});
  t.after(async()=>{await b.close();await rm(root,{recursive:true,force:true})});
+ for(const name of ['telemetry','monitor_history','admin_info','desktop_status']){
+  get(await b.execute(name,{}));
+  const idle=get(await b.execute('desktop_status',{})).visualSession;
+  assert.equal(idle.indicatorVisible,false,name);
+  assert.equal(idle.operations,0,name);
+ }
  await writeFile(join(root,'fixture.txt'),'fixture');
  get(await b.execute('binary_info',{filename:'fixture.txt'}));
  const s=get(await b.execute('desktop_status',{})).visualSession;
  assert.equal(s.indicatorVisible,true);assert.equal(s.mandatory,true);
+ assert.equal(s.operations,0);assert.equal(s.mode,'binary_info');
 });
 
 test('fixed diagnostic jobs retain the indicator until process termination',async t=>{
@@ -94,4 +101,60 @@ test('fixed diagnostic jobs retain the indicator until process termination',asyn
  assert.equal(held,1);
  get(b.execute('terminate_process',{session_id:j.session_id}));
  await until(()=>held===0);
+});
+
+import {readFile} from 'node:fs/promises';
+import {execFileSync,spawnSync} from 'node:child_process';
+const overlaySource=async name=>(await readFile(new URL('../src/admin-engine.mjs',import.meta.url),'utf8'))
+ .split('const overlay'+name+'=String.raw'+String.fromCharCode(96))[1].split(String.fromCharCode(96)+';')[0];
+
+test('Qt frame is continuous across four rounded corners, transparent inside and outside',async t=>{
+ if(process.platform!=='linux'||spawnSync('pkg-config',['--exists','Qt6Widgets']).status!==0){t.skip('needs Linux Qt6 development files');return;}
+ const dir=await mkdtemp(join(tmpdir(),'zp-render-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'render.cpp'),bin=join(dir,'render');
+ const source=(await overlaySource('Linux')).split('class Edge:')[0];
+ await writeFile(file,source+String.raw`
+#include <cmath>
+int main(){
+ for(auto size:{QSize(800,600),QSize(1920,1080),QSize(1080,1920),QSize(5120,1440),QSize(3840,2160)}){
+  int w=size.width(),h=size.height();
+  QImage img(size,QImage::Format_ARGB32_Premultiplied);
+  img.fill(Qt::transparent);
+  QPainter p(&img);paintFrame(p,w,h);p.end();
+  double side=qMin(w,h),r=qBound(22.,side*.035,56.),in=.37*qBound(10.,side*.012,24.);
+  auto check=[&](double x,double y){
+   int a=qAlpha(img.pixel(int(x),int(y)));
+   if(a<160){std::cerr<<w<<"x"<<h<<" gap at "<<x<<","<<y<<" alpha="<<a<<std::endl;exit(1);}
+  };
+  if(qAlpha(img.pixel(w/2,h/2)))return 2;
+  for(int dx:{-1,1})for(int dy:{-1,1}){
+   if(qAlpha(img.pixel(dx>0?w-1:0,dy>0?h-1:0))>60)return 3;
+   for(int i=0;i<=180;i++){
+    double a=i*3.141592653589793/360;
+    double x=in+r*(1-cos(a)),y=in+r*(1-sin(a));
+    check(dx>0?w-x:x,dy>0?h-y:y);
+   }
+  }
+  for(int x=ceil(in+r);x<w-in-r;x++){check(x,in);check(x,h-in);}
+  for(int y=ceil(in+r);y<h-in-r;y++){check(in,y);check(w-in,y);}
+  if(img.pixelColor(int(in+r),int(in)).red()>=img.pixelColor(int(w-in-r),int(h-in)).red())return 4;
+ }
+}`);
+ const flags=execFileSync('pkg-config',['--cflags','--libs','Qt6Widgets'],{encoding:'utf8'}).trim().split(/\s+/);
+ execFileSync('g++',['-std=c++17','-fPIC',file,'-o',bin,...flags],{timeout:60000});
+ execFileSync(bin,[],{timeout:30000});
+});
+
+test('Windows native overlay compiles and renders ARGB without opening a window',{skip:process.platform!=='win32'},async()=>{
+ const code=(await overlaySource('Windows')).split('[ZPEdge]::UsePhysicalPixels()')[0]+String.raw`
+$b=[ZPEdge]::RenderFrame(1920,1080)
+try {
+ if ($b.GetPixel(960,540).A -ne 0 -or $b.GetPixel(0,0).A -gt 60) {throw 'Transparency failed'}
+ foreach ($p in @(@(960,4),@(960,1075),@(4,540),@(1915,540),@(15,15),@(1904,15),@(15,1064),@(1904,1064))) {
+  if ($b.GetPixel($p[0],$p[1]).A -lt 150) {throw 'Frame gap'}
+ }
+} finally {$b.Dispose()}
+`;
+ execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(code,'utf16le').toString('base64')],{timeout:30000});
 });

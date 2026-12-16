@@ -1,6 +1,6 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick g++ pkg-config qt6-base-dev qt6-qpa-plugins && rm -rf /var/lib/apt/lists/*
 COPY --chown=node:node gateway/package.json gateway/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src/ ./src/

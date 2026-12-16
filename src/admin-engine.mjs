@@ -366,25 +366,46 @@ const overlayLinux=String.raw`#include <QApplication>
 #include <QWindow>
 #include <QBackingStore>
 #include <QPainter>
+#include <QPainterPath>
 #include <QScreen>
 #include <QSocketNotifier>
 #include <QTimer>
+#ifdef ZP_LAYER_SHELL
 #include <LayerShellQt/Window>
+#endif
 #include <iostream>
 #include <memory>
 #include <vector>
+// One closed curve shares both the falloff and the colour ramp at every join.
+static void paintFrame(QPainter &p,int w,int h){
+ const qreal side=qMin(w,h);
+ const qreal spread=qMin(side/8.,qBound(10.,side*.012,24.));
+ const qreal inset=spread*.37;
+ const qreal radius=qMin(side/3.,qBound(22.,side*.035,56.));
+ QPainterPath frame;
+ frame.addRoundedRect(QRectF(inset,inset,w-2*inset,h-2*inset),radius,radius);
+ p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+ p.setRenderHint(QPainter::Antialiasing);
+ QLinearGradient ramp(0,0,1,1);
+ ramp.setCoordinateMode(QGradient::ObjectBoundingMode);
+ ramp.setColorAt(0,QColor(55,215,255));
+ ramp.setColorAt(.5,QColor(71,142,255));
+ ramp.setColorAt(1,QColor(165,81,255));
+ const auto stroke=[&](qreal width,qreal opacity){
+  p.setOpacity(opacity);
+  p.strokePath(frame,QPen(QBrush(ramp),width,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+ };
+ for(int i=12;i>=1;--i)stroke(spread*i/4.,.012+.012*(12-i));
+ stroke(qMax(2.,spread*.22),.95);
+ p.setOpacity(1);
+}
 class Edge: public QWindow {
  QBackingStore store{this};
  void draw(){
   if(!isExposed())return;
   store.resize(size());QRegion region(QRect(QPoint(),size()));store.beginPaint(region);
   QPainter p(store.paintDevice());p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(QRect(QPoint(),size()),Qt::transparent);
-  int w=width(),h=height(),d=22;
-  auto edge=[&](QRect r,QPoint a,QPoint b,QColor c){QLinearGradient g(a,b);c.setAlpha(220);g.setColorAt(0,c);c.setAlpha(95);g.setColorAt(.25,c);c.setAlpha(0);g.setColorAt(1,c);p.fillRect(r,g);};
-  edge(QRect(0,0,w,d),{0,0},{0,d},{55,185,255});
-  edge(QRect(0,h-d,w,d),{0,h},{0,h-d},{152,81,255});
-  edge(QRect(0,0,d,h),{0,0},{d,0},{55,185,255});
-  edge(QRect(w-d,0,d,h),{w,0},{w-d,0},{152,81,255});
+  paintFrame(p,width(),height());
   p.end();store.endPaint();store.flush(region);
  }
  public:
@@ -393,6 +414,7 @@ class Edge: public QWindow {
   QSurfaceFormat f;f.setAlphaBufferSize(8);setFormat(f);
   setFlags(Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool|Qt::WindowTransparentForInput|Qt::WindowDoesNotAcceptFocus);
   if(wayland){
+#ifdef ZP_LAYER_SHELL
    auto l=LayerShellQt::Window::get(this);
    l->setScreen(screen);l->setScope("zeropoint-visual-session");
    l->setLayer(LayerShellQt::Window::LayerOverlay);
@@ -400,7 +422,11 @@ class Edge: public QWindow {
    l->setActivateOnShow(false);l->setExclusiveZone(-1);
    l->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop)|LayerShellQt::Window::AnchorBottom|LayerShellQt::Window::AnchorLeft|LayerShellQt::Window::AnchorRight);
    l->setDesiredSize(QSize(0,0));
+#else
+   qFatal("Wayland requires layer shell");
+#endif
   }
+  if(!wayland)connect(screen,&QScreen::geometryChanged,this,[this](const QRect &r){setGeometry(r);});
   setGeometry(screen->geometry());show();
  }
  void exposeEvent(QExposeEvent*) override{draw();}
@@ -431,23 +457,66 @@ public class ZPEdge:Form {
  public ZPEdge(Rectangle bounds) {
   FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
   StartPosition=FormStartPosition.Manual; Bounds=bounds;
-  BackColor=Color.Magenta; TransparencyKey=Color.Magenta;
+  AutoScaleMode=AutoScaleMode.None;
  }
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x80|0x20|0x80000;return p;}}
- protected override void OnPaint(PaintEventArgs e) {
-  int w=ClientSize.Width,h=ClientSize.Height;
-  for(int i=0;i<18;i++){
-   double a=1-i/18.0;
-   using(var p=new Pen(Color.FromArgb((int)(255*a+255*(1-a)),(int)(55*a+255*(1-a)),(int)(185*a), (int)(255*a+255*(1-a))))){
-    e.Graphics.DrawRectangle(p,i,i,w-1-2*i,h-1-2*i);
+ [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+ public static void UsePhysicalPixels(){try{SetThreadDpiAwarenessContext(new IntPtr(-4));}catch(EntryPointNotFoundException){}}
+ [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+ [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+ [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+ [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+ [System.Runtime.InteropServices.DllImport("user32.dll",SetLastError=true)]
+ static extern bool UpdateLayeredWindow(IntPtr wnd,IntPtr dest,ref Point pos,ref Size size,IntPtr dc,ref Point origin,int key,ref uint blend,int flags);
+ public static Bitmap RenderFrame(int w,int h){
+  float side=Math.Min(w,h),spread=Math.Min(side/8f,Math.Max(10f,Math.Min(24f,side*.012f)));
+  float inset=spread*.37f,diameter=2*Math.Min(side/3f,Math.Max(22f,Math.Min(56f,side*.035f)));
+  float right=w-inset-diameter,bottom=h-inset-diameter;
+  var image=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+  using(var g=Graphics.FromImage(image))
+  using(var path=new GraphicsPath())
+  using(var ramp=new LinearGradientBrush(new Rectangle(0,0,w,h),Color.Cyan,Color.Blue,45f,true)){
+   g.SmoothingMode=SmoothingMode.AntiAlias;
+   path.AddArc(inset,inset,diameter,diameter,180,90);
+   path.AddArc(right,inset,diameter,diameter,270,90);
+   path.AddArc(right,bottom,diameter,diameter,0,90);
+   path.AddArc(inset,bottom,diameter,diameter,90,90);
+   path.CloseFigure();
+   for(int i=12;i>=0;i--){
+    int a=i==0?242:(int)(255*(.012+.012*(12-i)));
+    ramp.InterpolationColors=new ColorBlend(3){
+     Colors=new[]{Color.FromArgb(a,55,215,255),Color.FromArgb(a,71,142,255),Color.FromArgb(a,165,81,255)},
+     Positions=new[]{0f,.5f,1f}};
+    using(var pen=new Pen(ramp,i==0?Math.Max(2f,spread*.22f):spread*i/4f)){
+     pen.LineJoin=LineJoin.Round;g.DrawPath(pen,path);
+    }
+   }
+  }
+  return image;
+ }
+ public void Present(Rectangle bounds){
+  Point pos=bounds.Location,origin=Point.Empty;Size size=bounds.Size;
+  uint blend=0x01ff0000; // AC_SRC_OVER, constant alpha 255, AC_SRC_ALPHA
+  using(var frame=RenderFrame(size.Width,size.Height)){
+   IntPtr dc=CreateCompatibleDC(IntPtr.Zero),bitmap=IntPtr.Zero,old=IntPtr.Zero;
+   try{
+    bitmap=frame.GetHbitmap(Color.FromArgb(0));
+    old=SelectObject(dc,bitmap);
+    if(!UpdateLayeredWindow(Handle,IntPtr.Zero,ref pos,ref size,dc,ref origin,0,ref blend,2))
+     throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+   }finally{
+    if(old!=IntPtr.Zero)SelectObject(dc,old);
+    if(bitmap!=IntPtr.Zero)DeleteObject(bitmap);
+    DeleteDC(dc);
    }
   }
  }
 }
 '@
+[ZPEdge]::UsePhysicalPixels()
 $forms=@()
-foreach($screen in [Windows.Forms.Screen]::AllScreens){$f=New-Object ZPEdge($screen.Bounds);$f.Show();$forms+= $f}
+foreach($screen in [Windows.Forms.Screen]::AllScreens){$f=New-Object ZPEdge($screen.Bounds);$f.Present($screen.Bounds);$f.Show();$forms+= $f}
 if($forms.Count -eq 0){throw 'No interactive monitors'}
 [ZPEdge]::WatchOwner()
 $t=New-Object Windows.Forms.Timer
@@ -487,7 +556,7 @@ async function startVisualIndicator(){
       const source=join(helperDir,'overlay.cpp');const f=await open(source,'wx',0o600);try{await f.writeFile(overlayLinux)}finally{await f.close()}
       const flags=await runFixed('pkg-config',['--cflags','--libs','Qt6Widgets']);
       check(flags.code===0,'Qt6 development dependencies unavailable');
-      const r=await runFixed('g++',['-std=c++17','-O2','-fPIC',source,'-o',helper,...flags.stdout.trim().split(/\s+/),'-lLayerShellQtInterface'],{timeout:60000});
+      const r=await runFixed('g++',['-std=c++17','-O2','-fPIC',source,'-o',helper,...flags.stdout.trim().split(/\s+/),...(process.env.WAYLAND_DISPLAY?['-DZP_LAYER_SHELL','-lLayerShellQtInterface']:[])],{timeout:60000});
       check(r.code===0,'Layer-shell overlay build failed: '+r.stderr.slice(0,1000));
     }catch(e){await rm(helperDir,{recursive:true,force:true});throw e;}
   }
@@ -511,6 +580,14 @@ async function startVisualIndicator(){
   });
 }
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
+// Polling must neither start nor extend a live session. Unknown actions stay covered.
+const passiveVisualCalls=new Set([
+  'desktop_status','admin_info','runtime_info','workspace_info','native_capabilities',
+  'telemetry','monitor_history','gpu_info','command_profiles','process_profiles','terminal_commands',
+  'native_job_status','native_job_list','list_profile_jobs','list_sessions','list_searches','shared_terminal_list',
+  // These handlers own the reference, so do not wrap the lease in a second one.
+  'visual_session_begin','visual_session_end'
+]);
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
   const visualRequired=operator&&policy.desktop&&['linux','win32'].includes(platform());
@@ -1066,7 +1143,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const expiryTimer=setInterval(()=>{if(!closed){queue=queue.then(expireStreams).catch(()=>{})}},30000);expiryTimer.unref();
   return {tools:[...baseTools,...catalog.values()],execute(n,a){
     // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{check(!closed,'Backend closing');const isBase=baseNames.has(n);if(!isBase){const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);}const handler=async()=>{if(isBase)return await base.execute(n,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result);};return visualRequired?await visual.withSession(n,handler):await handler()}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
+    const task=queue.then(async()=>{try{check(!closed,'Backend closing');const isBase=baseNames.has(n);if(!isBase){const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);}const handler=async()=>{if(isBase)return await base.execute(n,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result);};return visualRequired&&!passiveVisualCalls.has(n)?await visual.withSession(n,handler):await handler()}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
   },close(){closed=true;for(const lease of visualLeases.values()){clearTimeout(lease.timer);lease.release();}visualLeases.clear();visual.close();clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
 }
