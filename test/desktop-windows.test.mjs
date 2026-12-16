@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {createAdminBackend,parseX11ClientIds,windowIdentity,windowsWindowCommand} from '../src/admin-engine.mjs';
+import {createAdminBackend,parseX11ClientIds,parseKwinWindows,windowIdentity,windowsWindowCommand} from '../src/admin-engine.mjs';
 const a={id:'0x12',pid:42,title:'Test Window',active:true};
 const b={id:'0x24',pid:52,title:'Other Window',active:false};
 test('EWMH parsing and identity do not depend on window position or focus',()=>{
@@ -52,4 +52,13 @@ test('Windows window helper compiles without enumerating or activating windows',
  const command="$ErrorActionPreference='Stop';"+code+";[Console]::Write('compiled')";
  const r=spawnSync(exe,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(command,'utf16le').toString('base64')],{encoding:'utf8',timeout:30000});
  assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/compiled/);
+});
+
+test('KWin native UUID inventory and stable identity validation',()=>{
+ const w={id:'kwin:12345678-1234-1234-1234-123456789abc',pid:42,title:'Native Wayland Window',identity:'fixture.app',active:true};
+ const list=parseKwinWindows({windows:[w],truncated:false});
+ assert.equal(list.backend,'kde-wayland');
+ assert.equal(list.windows[0].identityHash,windowIdentity(w));
+ assert.equal(parseKwinWindows({windows:[{...w,active:false}],truncated:false}).windows[0].identityHash,windowIdentity(w));
+ for(const windows of [[w,w],[{...w,id:'0x12'}],[{...w,pid:-1}],[{...w,active:1}],[{...w,title:'a'.repeat(513)}]])assert.throws(()=>parseKwinWindows({windows,truncated:false}));
 });

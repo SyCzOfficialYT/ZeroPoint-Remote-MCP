@@ -248,6 +248,86 @@ export function windowsWindowCommand(action,args={}){
   const data=Buffer.from(JSON.stringify(args),'utf8').toString('base64');
   return ["$ErrorActionPreference='Stop'","[Console]::OutputEncoding=[Text.Encoding]::UTF8","if(-not [Environment]::UserInteractive){throw 'Interactive session required'}","$a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+data+"'))|ConvertFrom-Json","Add-Type -TypeDefinition '"+windowsWindowType+"'",action==='list'?"$v=@([ZPWindows]::List());[Console]::Write((ConvertTo-Json -InputObject $v -Compress -Depth 4))":"$ok=[ZPWindows]::Activate([string]$a.id,[int]$a.pid,[string]$a.title,[string]$a.identity);[Console]::Write((ConvertTo-Json -InputObject @{active=$ok} -Compress))"].join(';');
 }
+// KWin-specific, fixed local adapter. No caller-supplied script source.
+const kwinWindowHelper=String.raw`import json,sys,tempfile,secrets,os
+from gi.repository import Gio,GLib
+request=json.loads(sys.argv[1])
+action=request.get("action")
+if action not in ("list","activate"):raise ValueError("Invalid KWin operation")
+bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+def call(dest,path,iface,method,sig=None,values=()):
+ return bus.call_sync(dest,path,iface,method,GLib.Variant(sig,values) if sig else None,None,Gio.DBusCallFlags.NONE,2500,None).unpack()
+owner=call("org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus","GetNameOwner","(s)",("org.kde.KWin",))[0]
+def unlocked():
+ return call("org.freedesktop.ScreenSaver","/ScreenSaver","org.freedesktop.ScreenSaver","GetActive")==(False,)
+if not unlocked():raise RuntimeError("Interactive desktop is locked")
+name=bus.get_unique_name();loop=GLib.MainLoop();result=[]
+xml='<node><interface name="org.zeropoint.Result"><method name="Deliver"><arg type="s" direction="in"/></method></interface></node>'
+info=Gio.DBusNodeInfo.new_for_xml(xml)
+def deliver(conn,sender,path,iface,method,params,invocation):
+ value=params.unpack()[0]
+ if sender==owner and len(value.encode("utf-8"))<=262144 and not result:
+  result.append(json.loads(value));invocation.return_value(None);loop.quit()
+ else:invocation.return_dbus_error("org.zeropoint.Denied","Invalid result")
+reg=bus.register_object("/org/zeropoint/Result",info.interfaces[0],deliver,None,None)
+# Fixed local script. User-controlled title and ID are encoded as JSON data, never code.
+script=r"""
+(function(){
+const req=REQUEST;
+function describe(w) {
+ if(!w||w.deleted||!w.managed||w.specialWindow||!(w.normalWindow||w.dialog||w.utility))return null;
+ const id=String(w.internalId).toLowerCase().replace(/[{}]/g,"");
+ if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id))return null;
+ return {id:"kwin:"+id,pid:Number(w.pid),title:String(w.caption).slice(0,512),identity:String(w.resourceClass).slice(0,256),active:!!w.active};
+}
+const windows=workspace.windowList();
+let rows=[],target=null;
+for(let i=0;i<windows.length;i++){
+ const w=windows[i],d=describe(w);
+ if(!d)continue;
+ if(req.action==="activate"&&d.id===req.id&&d.pid===req.pid&&d.title===req.title&&d.identity===req.identity&&d.pid>0)target=w;
+ if(rows.length<129)rows.push(d);
+}
+let value;
+if(req.action==="list")value={windows:rows.slice(0,128),truncated:rows.length>128};
+else {
+ if(target)workspace.activeWindow=target;
+ const a=describe(workspace.activeWindow);
+ value={active:!!(target&&a&&a.id===req.id&&a.pid===req.pid&&a.title===req.title&&a.identity===req.identity)};
+}
+callDBus(DESTINATION,"/org/zeropoint/Result","org.zeropoint.Result","Deliver",JSON.stringify(value));
+})();
+"""
+script=script.replace("DESTINATION",json.dumps(name),1).replace("REQUEST",json.dumps(request,ensure_ascii=True),1)
+plugin="zp-"+secrets.token_hex(12)
+with tempfile.TemporaryDirectory(prefix="zp-kwin-") as d:
+ p=os.path.join(d,"operation.js")
+ with open(p,"x",encoding="utf-8") as f:f.write(script)
+ os.chmod(p,0o600)
+ loaded=False
+ try:
+  idx=call(owner,"/Scripting","org.kde.kwin.Scripting","loadScript","(ss)",(p,plugin))[0]
+  if idx<0:raise RuntimeError("KWin script load failed")
+  loaded=True
+  if not unlocked():raise RuntimeError("Interactive desktop is locked")
+  call(owner,"/Scripting/Script"+str(idx),"org.kde.kwin.Script","run")
+  GLib.timeout_add(3500,lambda:(loop.quit(),False)[1]);loop.run()
+  if not result:raise RuntimeError("KWin did not return a result")
+ finally:
+  if loaded:
+   if call(owner,"/Scripting","org.kde.kwin.Scripting","unloadScript","(s)",(plugin,))!=(True,):raise RuntimeError("KWin script cleanup not confirmed")
+  bus.unregister_object(reg)
+print(json.dumps(result[0],ensure_ascii=True,separators=(",",":")))
+`;
+export function parseKwinWindows(raw){
+  check(raw&&Array.isArray(raw.windows)&&raw.windows.length<=128&&typeof raw.truncated==='boolean','Invalid KWin inventory');
+  const windows=raw.windows.map(w=>{
+    check(w&&typeof w.id==='string'&&/^kwin:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(w.id)&&Number.isSafeInteger(w.pid)&&w.pid>=0&&typeof w.title==='string'&&w.title.length<=512&&typeof w.identity==='string'&&w.identity.length<=256&&typeof w.active==='boolean','Invalid KWin window record');
+    return {...w,identityHash:windowIdentity(w)};
+  });
+  check(new Set(windows.map(w=>w.id)).size===windows.length,'Duplicate KWin IDs');
+  return {backend:'kde-wayland',windows,truncated:raw.truncated};
+}
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
@@ -597,7 +677,13 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       const m=/window id # (0x[0-9a-f]+)/i.exec(r.stdout);
       return m?'0x'+BigInt(m[1]).toString(16):null;
     }
+    async function kwinWindowCall(action,args={}){
+      check(kde,'KWin backend not enabled');
+      const r=success(await run('python3',['-I','-c',kwinWindowHelper,JSON.stringify({action,...args})],{desktop:true,timeout:18000,outputLimit:256*1024}));
+      return JSON.parse(r.stdout);
+    }
     async function listDesktopWindows(){
+      if(kde)return parseKwinWindows(await kwinWindowCall('list'));
       check(!wayland,'Native Wayland window enumeration is compositor-specific and not enabled');
       if(win){
         const raw=await windowsWindowCall('list');
@@ -632,12 +718,17 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       }
       return {backend:'x11-ewmh',windows,truncated:truncated||windows.length!==ids.length};
     }
-    add(descriptor('desktop_windows','List visible top-level windows with session-scoped IDs and identity hashes on Windows or X11 EWMH. Native Wayland enumeration is not available.'),async()=>listDesktopWindows());
-    add(descriptor('desktop_window_activate','Activate one previously observed window by ID and exact identity hash; confirm foreground state. Does not close or modify the window.',{id:str(18,'^0x[0-9a-f]{1,16}$'),expected_identity_sha256:sha},['id','expected_identity_sha256'],false),async a=>{
+    add(descriptor('desktop_windows','List managed application windows with session-scoped IDs and identity hashes on Windows, X11 EWMH or KDE Wayland. Other compositors may be unsupported.'),async()=>listDesktopWindows());
+    add(descriptor('desktop_window_activate','Activate one previously observed window by ID and exact identity hash; confirm foreground state. Does not close or modify the window.',{id:str(41,'^(?:0x[0-9a-f]{1,16}|kwin:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$'),expected_identity_sha256:sha},['id','expected_identity_sha256'],false),async a=>{
       const list=await listDesktopWindows();
       const w=list.windows.find(w=>w.id===a.id&&w.identityHash===a.expected_identity_sha256);
       check(w&&w.pid>0,'Window identity changed or unavailable');
-      if(win){
+      if(kde){
+        const result=await kwinWindowCall('activate',{id:w.id,pid:w.pid,title:w.title,identity:w.identity});
+        check(result?.active===true,'KWin did not confirm foreground activation');
+        const current=await listDesktopWindows();
+        check(current.windows.some(x=>x.id===w.id&&x.identityHash===w.identityHash&&x.active),'KWin foreground not confirmed');
+      }else if(win){
         const result=await windowsWindowCall('activate',{id:w.id,pid:w.pid,title:w.title,identity:w.identity});
         check(result?.active===true,'Windows did not grant foreground activation');
       }else{
@@ -651,7 +742,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
       const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
       const present=async p=>{try{await access(p);return true}catch{return false}};
-      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland},windowManagement:{list:!wayland,activate:!wayland,requiresEwmhTools:!win&&!wayland},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
+      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland},windowManagement:{list:!wayland||kde,activate:!wayland||kde,requiresEwmhTools:!win&&!wayland,requiresKwinScripting:kde,requiresPythonGio:kde},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
     });
     async function screenshot(){
       if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
