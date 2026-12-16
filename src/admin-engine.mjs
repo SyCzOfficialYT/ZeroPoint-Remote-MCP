@@ -513,11 +513,11 @@ async function startVisualIndicator(){
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
   const policy=normalizePolicy(rawPolicy),operator=policy.role==='operator';
-  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal,applicationAdapters:options.applicationAdapters??{},historyFile:operator&&policy.jobHistory&&options.historyPath?join(dirname(options.historyPath),'native-job-history.json'):null});
   const visual=new VisualSession({start:options.runner?async()=>({stop(){},alive:()=>true}):startVisualIndicator});
+  const base=await createPortableBackend(root,{mode:operator?'write':'readonly',diagnostics:operator&&policy.diagnostics,nativeSessions:operator&&policy.terminal&&policy.unrestrictedTerminal,applicationAdapters:options.applicationAdapters??{},historyFile:operator&&policy.jobHistory&&options.historyPath?join(dirname(options.historyPath),'native-job-history.json'):null,visualAcquire:operator&&policy.desktop&&['linux','win32'].includes(platform())?mode=>visual.acquire(mode):null});
   const canonical=await realpath(root);
   const exec=options.runner??runFixed;
-  const catalog=new Map(),handlers=new Map();
+  const catalog=new Map(),handlers=new Map(),visualLeases=new Map();
   const add=(d,fn)=>{catalog.set(d.name,d);handlers.set(d.name,fn)};
   const run=(exe,args,opts={})=>exec(exe,args,{cwd:canonical,...opts});
   async function runProfile(p,opts={}){
@@ -922,6 +922,20 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       }
       return {id:w.id,active:true,identityHash:w.identityHash};
     });
+    add(descriptor('visual_session_begin','Keep the visible desktop access indicator active across a multi-step visual workflow. Lease expires automatically; no new desktop permissions.',{duration_ms:integer(5000,3600000)},['duration_ms'],false),async a=>{
+      check(visualLeases.size<4,'Visual lease limit reached');
+      const release=await visual.acquire('visual-workflow');
+      const id=randomBytes(16).toString('hex');
+      const expiresAt=new Date(Date.now()+a.duration_ms).toISOString();
+      const timer=setTimeout(()=>{visualLeases.delete(id);release();},a.duration_ms);timer.unref();
+      visualLeases.set(id,{release,timer});
+      return {id,expiresAt,active:true};
+    });
+    add(descriptor('visual_session_end','Release a previously acquired visual workflow lease. Active desktop operations and visual jobs keep their own indicator references.',{id:str(32,'^[a-f0-9]{32}$')},['id'],false),async a=>{
+      const lease=visualLeases.get(a.id);check(lease,'Unknown or expired visual lease');
+      clearTimeout(lease.timer);visualLeases.delete(a.id);lease.release();
+      return {released:true,...visual.status()};
+    });
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
       const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
       const present=async p=>{try{await access(p);return true}catch{return false}};
@@ -1052,5 +1066,5 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     // Serialize extended mutations; never replay a lost response.
     const task=queue.then(async()=>{try{check(!closed,'Backend closing');if(baseNames.has(n))return await base.execute(n,a);const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);const handler=()=>handlers.get(n)(a);const result=n.startsWith('desktop_')&&n!=='desktop_status'?await visual.withSession(n,handler):await handler();return n==='desktop_snapshot'?result:ok(result)}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
-  },close(){closed=true;visual.close();clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
+  },close(){closed=true;for(const lease of visualLeases.values()){clearTimeout(lease.timer);lease.release();}visualLeases.clear();visual.close();clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
 }
