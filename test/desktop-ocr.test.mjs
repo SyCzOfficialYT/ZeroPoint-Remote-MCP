@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {createAdminBackend,locateDesktopText} from '../src/admin-engine.mjs';
+import {createAdminBackend,locateDesktopText,kwinCaptureMapping,kwinLogicalTarget,kwinCursorInside,kwinRelativeCorrection} from '../src/admin-engine.mjs';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5sAAAAASUVORK5CYII=','base64');
 const row=(text,x=0,y=0,conf=95)=>['5','1','1','1','1','1',x,y,1,1,conf,text].join('\t');
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -31,4 +31,21 @@ test('native OCR tools: snapshot binding, denied stale and ambiguous input, no i
  text=row('START');
  const r=await call('desktop_ocr_click',{label:'START',expected_frame_sha256:sha(png)});
  assert.equal(r.code,0);assert.equal(r.postconditionVerified,false);assert.equal(clicks,1);
+});
+
+test('KWin capture pixels map to logical coordinates at fractional scaling',()=>{
+ const raw={outputs:[{name:'HDMI',geometry:{x:0,y:0,width:1422,height:800}}],cursor:{x:710,y:400}};
+ const m=kwinCaptureMapping(raw,1920,1080),box={x:900,y:500,width:120,height:80};
+ const t=kwinLogicalTarget(m,box);assert.deepEqual(t,{x:711,y:400});
+ assert.equal(kwinCursorInside(m,box,t),true);
+ assert.equal(kwinCursorInside({...m,cursor:{x:100,y:100}},box,t),false);
+ assert.throws(()=>kwinCaptureMapping({...raw,outputs:[...raw.outputs,...raw.outputs]},1920,1080));
+ assert.throws(()=>kwinCaptureMapping(raw,800,1080));
+ assert.throws(()=>kwinLogicalTarget(m,{x:1900,y:500,width:100,height:20}));
+});
+
+test('KWin feedback movement is bounded and compensates for acceleration',()=>{
+ assert.deepEqual(kwinRelativeCorrection({x:0,y:0},{x:10000,y:400},{x:1,y:1}),{x:240,y:240});
+ assert.deepEqual(kwinRelativeCorrection({x:100,y:50},{x:100,y:51}),{x:0,y:0});
+ assert.deepEqual(kwinRelativeCorrection({x:20,y:80},{x:30,y:60},{x:2,y:2}),{x:4,y:-7});
 });

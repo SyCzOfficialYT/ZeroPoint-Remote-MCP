@@ -253,7 +253,7 @@ const kwinWindowHelper=String.raw`import json,sys,tempfile,secrets,os
 from gi.repository import Gio,GLib
 request=json.loads(sys.argv[1])
 action=request.get("action")
-if action not in ("list","activate"):raise ValueError("Invalid KWin operation")
+if action not in ("list","activate","geometry"):raise ValueError("Invalid KWin operation")
 bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
 def call(dest,path,iface,method,sig=None,values=()):
  return bus.call_sync(dest,path,iface,method,GLib.Variant(sig,values) if sig else None,None,Gio.DBusCallFlags.NONE,2500,None).unpack()
@@ -289,7 +289,10 @@ for(let i=0;i<windows.length;i++){
  if(rows.length<129)rows.push(d);
 }
 let value;
-if(req.action==="list")value={windows:rows.slice(0,128),truncated:rows.length>128};
+if(req.action==="geometry"){
+ const p=workspace.cursorPos;
+ value={outputs:workspace.screens.map(o=>({name:String(o.name),geometry:{x:o.geometry.x,y:o.geometry.y,width:o.geometry.width,height:o.geometry.height}})),cursor:{x:p.x,y:p.y}};
+}else if(req.action==="list")value={windows:rows.slice(0,128),truncated:rows.length>128};
 else {
  if(target)workspace.activeWindow=target;
  const a=describe(workspace.activeWindow);
@@ -327,6 +330,36 @@ export function parseKwinWindows(raw){
   });
   check(new Set(windows.map(w=>w.id)).size===windows.length,'Duplicate KWin IDs');
   return {backend:'kde-wayland',windows,truncated:raw.truncated};
+}
+// Single-output geometry is deliberately conservative until mixed-scale monitor mapping exists.
+export function kwinCaptureMapping(raw,width,height){
+  check(raw&&Array.isArray(raw.outputs)&&raw.outputs.length===1,'Guarded KDE input requires exactly one output');
+  const o=raw.outputs[0],g=o.geometry,p=raw.cursor;
+  check(typeof o.name==='string'&&o.name.length>0&&o.name.length<=128&&g&&g.x===0&&g.y===0&&Number.isInteger(g.width)&&Number.isInteger(g.height)&&g.width>0&&g.height>0&&g.width<=16384&&g.height<=16384,'Unsupported KDE output geometry');
+  check(Number.isInteger(width)&&Number.isInteger(height)&&width>0&&height>0&&width<=16384&&height<=16384,'Invalid capture geometry');
+  const sx=width/g.width,sy=height/g.height;
+  check(sx>=0.5&&sx<=4&&sy>=0.5&&sy<=4&&Math.abs(width-g.width*sy)<=Math.max(3,sy*2),'Capture and logical output aspect do not match');
+  check(p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<g.width&&p.y>=0&&p.y<g.height,'Invalid compositor cursor');
+  return {name:o.name,width,height,logicalWidth:g.width,logicalHeight:g.height,sx,sy,cursor:{x:p.x,y:p.y}};
+}
+export function kwinLogicalTarget(mapping,box){
+  const {x,y,width,height}=box;
+  check([x,y,width,height].every(Number.isInteger)&&x>=0&&y>=0&&width>=8&&height>=8&&x+width<=mapping.width&&y+height<=mapping.height,'Invalid or too small OCR target');
+  return {x:Math.floor((x+width/2)/mapping.sx),y:Math.floor((y+height/2)/mapping.sy)};
+}
+export function kwinRelativeCorrection(cursor,target,gain={x:1,y:1}){
+  const correction=(axis)=>{
+    const d=target[axis]-cursor[axis];
+    if(Math.abs(d)<=1)return 0;
+    const g=Math.max(.25,Math.min(4,gain[axis]));
+    return Math.sign(d)*Math.max(1,Math.min(240,Math.round(Math.abs(d)*.7/g)));
+  };
+  return {x:correction('x'),y:correction('y')};
+}
+export function kwinCursorInside(mapping,box,target){
+  const {cursor,sx,sy}=mapping;
+  const x=cursor.x*sx,y=cursor.y*sy;
+  return Math.abs(cursor.x-target.x)<=1&&Math.abs(cursor.y-target.y)<=1&&x>=box.x+2&&x<box.x+box.width-2&&y>=box.y+2&&y<box.y+box.height-2;
 }
 function cpuSnapshot(){let total=0,idle=0;for(const c of cpus()){for(const v of Object.values(c.times))total+=v;idle+=c.times.idle}return {total,idle}}
 export async function createAdminBackend(root,rawPolicy={},options={}){
@@ -742,7 +775,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('desktop_status','Report configured desktop backend and local availability without capturing the screen.'),async()=>{
       const socket=process.env.YDOTOOL_SOCKET??join(process.env.XDG_RUNTIME_DIR??'/nonexistent','.ydotool_socket');
       const present=async p=>{try{await access(p);return true}catch{return false}};
-      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland},windowManagement:{list:!wayland||kde,activate:!wayland||kde,requiresEwmhTools:!win&&!wayland,requiresKwinScripting:kde,requiresPythonGio:kde},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
+      return {platform:platform(),backend:win?'windows-interactive':kde?'kde-wayland':wayland?'wayland':'x11',displayConfigured:win||wayland||!!process.env.DISPLAY,captureRequiresLocalSession:true,inputSocketAvailable:wayland?await present(socket):null,clipboardBackend:win?'Windows Forms':wayland?'wl-clipboard':'xclip',ocr:{languages:['eng','deu','eng+deu'],requiresLocalTesseract:true,guardedClick:!wayland||kde,requiresSingleOutput:kde,requiresPointerVerification:kde},windowManagement:{list:!wayland||kde,activate:!wayland||kde,requiresEwmhTools:!win&&!wayland,requiresKwinScripting:kde,requiresPythonGio:kde},coordinateSpace:win?'virtual-screen-relative':wayland?'capture-pixels-uncalibrated':'x11-native-pixels',coordinateWarning:wayland?'ydotool absolute accuracy depends on compositor and pointer acceleration':'Use native screenshot pixel coordinates'};
     });
     async function screenshot(){
       if(win){const r=await windowsDesktop('snapshot');const b=Buffer.from(r.stdout,'base64');check(b.length<=MAX_BINARY&&b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'Capture failed or exceeds size limit');return b;}
@@ -760,7 +793,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     });
     add(descriptor('desktop_click','Click coordinates on the explicitly enabled local desktop.',{x:integer(0,16383),y:integer(0,16383),button:integer(1,3)},['x','y'],false),async a=>{
       if(win)return windowsDesktop('click',{...a,button:a.button??1});
-      if(wayland){const moved=await run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});if(moved.code!==0)return moved;return run('ydotool',['click',String([0xC0,0xC2,0xC1][(a.button??1)-1])],{desktop:true});}
+      if(wayland){const moved=await run('ydotool',['mousemove','--absolute','-x',String(a.x),'-y',String(a.y)],{desktop:true});if(moved.code!==0)return moved;return run('ydotool',['click',['0xC0','0xC2','0xC1'][(a.button??1)-1]],{desktop:true});}
       check(process.env.DISPLAY||options.runner,'No local X11 DISPLAY');return success(await run('xdotool',['mousemove',String(a.x),String(a.y),'click',String(a.button??1)],{desktop:true}));
     });
     add(descriptor('desktop_move','Move pointer in the explicitly enabled desktop.',{x:integer(0,16383),y:integer(0,16383)},['x','y'],false),async a=>{
@@ -794,13 +827,40 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     const ocrArgs={label:str(100),language:choice('eng','deu','eng+deu')};
     add(descriptor('desktop_ocr_find','Find a unique complete visible text label using optional local Tesseract. Returns native capture coordinates and frame SHA-256, not raw screen text.',ocrArgs,['label']),async a=>readDesktopOCR(await screenshot(),a.label,a.language??'eng'));
     add(descriptor('desktop_ocr_click','Click a unique visible text label only when the exact expected frame still matches. Requires configured local OCR and pixel-aligned desktop; verify the result separately.',{...ocrArgs,expected_frame_sha256:sha},['label','expected_frame_sha256'],false),async a=>{
-      check(!wayland,'Wayland coordinate calibration required; use read-only OCR or explicitly calibrated native input');
+      check(!wayland||kde,'Wayland coordinate calibration required; use read-only OCR');
       const frame=await screenshot();
       check(digest(frame)===a.expected_frame_sha256,'Desktop frame changed; inspect again');
       const hit=await readDesktopOCR(frame,a.label,a.language??'eng');
       check(hit.state==='unique','OCR target missing, ambiguous or low confidence');
       check(digest(await screenshot())===hit.frameSha256,'Desktop changed before input; no click');
       const x=hit.box.x+Math.floor(hit.box.width/2),y=hit.box.y+Math.floor(hit.box.height/2);
+      if(kde){
+        const initial=kwinCaptureMapping(await kwinWindowCall('geometry'),hit.width,hit.height);
+        const target=kwinLogicalTarget(initial,hit.box);
+        const same=m=>m.name===initial.name&&m.logicalWidth===initial.logicalWidth&&m.logicalHeight===initial.logicalHeight;
+        let measured=initial,gain={x:1,y:1};
+        // Relative feedback avoids assuming evdev absolute units equal compositor coordinates.
+        // No buttons are pressed during calibration. Abort if progress or geometry is invalid.
+        for(let i=0;i<16&&!kwinCursorInside(measured,hit.box,target);i++){
+          const delta=kwinRelativeCorrection(measured.cursor,target,gain);
+          if(!delta.x&&!delta.y)break;
+          success(await run('ydotool',['mousemove','-x',String(delta.x),'-y',String(delta.y)],{desktop:true,timeout:3000}));
+          await new Promise(r=>setTimeout(r,120));
+          const next=kwinCaptureMapping(await kwinWindowCall('geometry'),hit.width,hit.height);
+          check(same(next),'Output geometry changed; no click');
+          for(const axis of ['x','y']){
+            const observed=(next.cursor[axis]-measured.cursor[axis])/delta[axis];
+            if(delta[axis]&&Number.isFinite(observed)&&observed>0)gain[axis]=Math.max(.25,Math.min(4,observed));
+          }
+          measured=next;
+        }
+        check(same(measured)&&kwinCursorInside(measured,hit.box,target),'Pointer position not confirmed; no click');
+        check(digest(await screenshot())===hit.frameSha256,'Desktop changed after pointer move; no click');
+        const final=kwinCaptureMapping(await kwinWindowCall('geometry'),hit.width,hit.height);
+        check(same(final)&&kwinCursorInside(final,hit.box,target),'Pointer or output changed; no click');
+        success(await run('ydotool',['click','--next-delay=80','0xC0'],{desktop:true}));
+        return {code:0,x,y,logicalX:final.cursor.x,logicalY:final.cursor.y,pointerVerified:true,frameSha256:hit.frameSha256,postconditionVerified:false};
+      }
       const r=win?await windowsDesktop('click',{x,y,button:1}):success(await run('xdotool',['mousemove',String(x),String(y),'click','1'],{desktop:true}));
       check(r.code===0,'Desktop click failed');
       return {code:0,x,y,frameSha256:hit.frameSha256,postconditionVerified:false};
