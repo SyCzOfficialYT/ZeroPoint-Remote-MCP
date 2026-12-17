@@ -113,8 +113,8 @@ export async function createWorkspace(root,{writable=false}={}){
     if(expected===undefined)check(!info,'File already exists');
     else{check(info?.isFile(),'File does not exist');check((await read(raw)).sha256===expected,'Revision mismatch');}
     const temp=join(dirname(p),'.zp-'+randomBytes(16).toString('hex')+'.tmp');
-    const f=await open(temp,'wx',0o600);
-    try{try{await f.writeFile(b);await f.sync();}finally{await f.close();}
+    const f=await open(temp,'wx',info ? (info.mode & 0o777) : 0o600);
+    try{try{await f.writeFile(b);if(info)await f.chmod(info.mode & 0o777);await f.sync();}finally{await f.close();}
       if(expected===undefined)await link(temp,p);
       else{check((await read(raw)).sha256===expected,'Revision mismatch');await rename(temp,p);}
     }finally{await unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
