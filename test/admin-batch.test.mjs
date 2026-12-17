@@ -514,3 +514,16 @@ test('Eve does not treat nonzero exit codes or pending jobs as completed work',a
   assert.equal(r.success,false);assert.equal(r.pending,value.state==='running');
  }
 });
+
+test('Terminal: exact per-argument boundary and NUL rejection',{skip:process.platform!=='linux'},async t=>{
+  const root=await fixture(t),seen=[];
+  const b=await createAdminBackend(root,{role:'operator',terminal:true,unrestrictedTerminal:true},{
+    runner:async(exe,args)=>{seen.push(args);return {code:0,signal:null,stdout:'',stderr:''}}
+  });
+  t.after(()=>b.close());
+  const run=args=>b.execute('terminal_execute',{executable:process.execPath,args,sudo:false});
+  const arg='x'.repeat(10000);
+  assert.equal(parse(await run([arg])).code,0);
+  for(const args of [[arg+'x'],['a\0b'],Array(33).fill('a')])assert.equal((await run(args)).isError,true);
+  assert.deepEqual(seen,[[arg]]);
+});
