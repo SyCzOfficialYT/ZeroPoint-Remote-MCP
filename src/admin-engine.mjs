@@ -573,9 +573,10 @@ async function startVisualIndicator(){
     let ready=false,buf='';
     const stop=()=>{c.stdin.end();const t=setTimeout(()=>{if(c.exitCode===null)c.kill();},1500);t.unref();};
     const timer=setTimeout(()=>{stop();reject(Error('Indicator startup timeout'));},8000);
-    c.stderr.resume();
+    let stderr='';
+    c.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-2048);});
     c.once('error',e=>{if(helperDir)rm(helperDir,{recursive:true,force:true}).catch(()=>{});clearTimeout(timer);reject(e);});
-    c.once('exit',()=>{if(helperDir)rm(helperDir,{recursive:true,force:true}).catch(()=>{});clearTimeout(timer);if(!ready)reject(Error('Indicator exited before readiness'));});
+    c.once('exit',()=>{if(helperDir)rm(helperDir,{recursive:true,force:true}).catch(()=>{});clearTimeout(timer);if(!ready)reject(Error('Indicator exited before readiness'+(stderr.trim()?': '+stderr.trim():'')));});
     c.stdout.on('data',b=>{if(ready)return;buf+=b.toString();if(buf.length>4096){stop();reject(Error('Unexpected indicator output'));return;}if(buf.split(/\r?\n/).includes('READY')){ready=true;clearTimeout(timer);resolve({stop,alive:()=>c.exitCode===null&&c.signalCode===null});}});
   });
 }
