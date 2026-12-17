@@ -25,3 +25,12 @@ test('realm requires exact HTTPS redirect, PKCE, consent and no password grant',
   assert.throws(()=>realmConfig('https://mcp.example.com/mcp','chatgpt','https://example.com/*'));
   assert.throws(()=>realmConfig('http://mcp.example.com/mcp','chatgpt','https://example.com/callback'));
 });
+
+test('realm session policy allows reconnect without disabling token rotation',()=>{
+  const r=realmConfig('https://mcp.example.com/mcp','chatgpt','https://example.com/callback');
+  assert.equal(r.accessTokenLifespan,900);
+  assert.equal(r.ssoSessionIdleTimeout,604800);
+  assert.equal(r.ssoSessionMaxLifespan,2592000);
+  assert.equal(r.revokeRefreshToken,true);
+  assert.equal(r.refreshTokenMaxReuse,0);
+});
