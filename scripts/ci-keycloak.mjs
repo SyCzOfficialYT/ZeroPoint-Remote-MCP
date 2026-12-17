@@ -24,8 +24,8 @@ const issuer=origin+'/realms/zeropoint',clientId='zp-ci-client';
 const rand=()=>randomBytes(32).toString('hex');
 function availableTestImage(){
   // Source tags are not proof that a corresponding container has been published.
-  // Choose only an explicitly reviewed test candidate, never a floating latest tag.
-  for(const tag of ['26.6.5','26.6.4','26.5.6','26.4.7']){
+  // Use a pinned release containing Keycloak #50999's refresh-rotation fix; never silently fall back to an affected release.
+  for(const tag of ['26.8.3']){
     const image='quay.io/keycloak/keycloak:'+tag;
     try{execFileSync('docker',['manifest','inspect',image],{stdio:'ignore',timeout:30000});console.log('CI identity image: '+image);return image;}catch{}
   }
