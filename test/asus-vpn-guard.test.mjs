@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const testPosix=(name,fn)=>test(name,{skip:process.platform==='win32'},fn);
 const script=fileURLToPath(new URL('../scripts/asus-vpn-guard-router.sh',import.meta.url));
 function fixture(scenario,mode){
   const dir=mkdtempSync(join(tmpdir(),'zp-vpn-guard-'));
@@ -30,18 +31,18 @@ function fixture(scenario,mode){
     return {status:r.status,stdout:r.stdout,stderr:r.stderr,writes:existsSync(repaired)?readFileSync(repaired,'utf8').trim().split('\n'):[]};
   } finally {rmSync(dir,{recursive:true,force:true});}
 }
-test('healthy firmware policy is never duplicated',()=>{
+testPosix('healthy firmware policy is never duplicated',()=>{
   const r=fixture('healthy','repair');assert.equal(r.status,0,r.stderr);assert.deepEqual(r.writes,[]);
 });
-test('check mode reports missing rule without changing router',()=>{
+testPosix('check mode reports missing rule without changing router',()=>{
   const r=fixture('missing','check');assert.equal(r.status,1);assert.deepEqual(r.writes,[]);
 });
-test('repair mode restores only exact VPN-to-LAN rule',()=>{
+testPosix('repair mode restores only exact VPN-to-LAN rule',()=>{
   const r=fixture('missing','repair');assert.equal(r.status,0,r.stderr);
   assert.deepEqual(r.writes,['-A WGSF -i wgs1 -o br0 -s 10.6.0.0/24 -d 192.168.50.0/24 -j ACCEPT']);
 });
 for(const scenario of ['disabled','unknown-policy','missing-hook']){
-  test('repair refuses '+scenario,()=>{
+  testPosix('repair refuses '+scenario,()=>{
     const r=fixture(scenario,'repair');assert.equal(r.status,1);assert.deepEqual(r.writes,[]);
   });
 }
