@@ -70,3 +70,16 @@ test('portable background search and append',async t=>{
  assert.equal((await w.execute('read_file',{path:'example.txt'})).isError,true);
  assert.equal((await call('list_directory_tree',{path:'.'})).entries[0].path,'moved.txt');
 });
+
+ test('atomic replacement preserves POSIX permissions', {skip:process.platform==='win32'}, async t=>{
+ const {chmod,stat}=await import('node:fs/promises');
+ const {createHash}=await import('node:crypto');
+ const root=await mkdtemp(join(tmpdir(),'zp-mode-'));
+ const w=await createWorkspace(root,{writable:true});
+ t.after(async()=>{w.close();await rm(root,{recursive:true,force:true});});
+ const p=join(root,'script.sh');await writeFile(p,'old');await chmod(p,0o751);
+ const result=await w.execute('replace_file',{path:'script.sh',content:'new',expected_sha256:createHash('sha256').update('old').digest('hex')});
+ assert.notEqual(result.isError,true,JSON.stringify(result));
+ assert.equal((await stat(p)).mode & 0o777,0o751);
+ assert.equal(await readFile(p,'utf8'),'new');
+ });
