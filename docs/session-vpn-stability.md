@@ -1,6 +1,7 @@
 # ZeroPoint session and ASUS VPN stability
 
 ## Identity
+Use Keycloak 26.8.3 or a newer reviewed release that includes the upstream #50999 refresh-token rotation correction (released in 26.8.0). The CI security test requires 26.8.3 and must not silently fall back to affected versions. Production upgrades need a private, verified PostgreSQL backup and an isolated migration test; retain the previous image and configuration for rollback. See https://www.keycloak.org/2026/10/keycloak-2680-released.html.
 Keycloak realm defaults: 15-minute access tokens, 7-day SSO idle, 30-day absolute SSO maximum. Client session limits inherit the realm defaults. Refresh rotation and zero reuse remain enabled; MFA policy is unchanged. For an existing installation, use the Keycloak admin CLI/API to read and back up the realm values before updating the three timeouts. Updating the import JSON alone does not migrate an existing realm. Previously expired tokens still need one fresh login. Longer sessions reduce login frequency but increase the window for a stolen session; revoke sessions immediately if compromise is suspected.
 
 ## ASUS RT-BE92U
