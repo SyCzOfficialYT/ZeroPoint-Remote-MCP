@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -49,7 +49,8 @@ test('real agent over trusted WSS and HTTPS, local file read, allowlist and reco
   tls.setDefaultCACertificates([...oldCAs,readFileSync(cert,'utf8')]);
   assert.ok((await fetch(base+'/health')).ok);
   const status=async()=>await (await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+owner}})).json();
-  const agent=run('src/agent.mjs',{ZP_DEVICE_ID:'ci',ZP_DEVICE_TOKEN:device,ZP_GATEWAY:'wss://127.0.0.1:'+tlsPort+'/device',ZP_ALLOWED_TOOLS:'read_file,list_directory',NODE_EXTRA_CA_CERTS:cert});
+  const workspace=join(dir,'workspace');mkdirSync(workspace);
+  const agent=run('src/agent.mjs',{ZP_DEVICE_ID:'ci',ZP_DEVICE_TOKEN:device,ZP_GATEWAY:'wss://127.0.0.1:'+tlsPort+'/device',ZP_ALLOWED_TOOLS:'read_file,list_directory',ZP_PORTABLE_WORKSPACE:workspace,ZP_PORTABLE_MODE:'readonly',ZP_PORTABLE_DIAGNOSTICS:'disabled',NODE_EXTRA_CA_CERTS:cert});
   children.push(agent.child);
   try{
     await until(async()=> (await status()).devices[0].online,'agent connection',30000);
@@ -57,14 +58,16 @@ test('real agent over trusted WSS and HTTPS, local file read, allowlist and reco
     await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+owner}}}));
     const names=(await client.listTools()).tools.map(x=>x.name);
     assert.ok(names.includes('ci__read_file'));assert.ok(!names.includes('ci__start_process'));assert.ok(!names.includes('ci__write_file'));
-    const fixture=join(dir,'fixture.txt');writeFileSync(fixture,'ZeroPoint WSS fixture');
-    const read=async()=>{const r=await client.callTool({name:'ci__read_file',arguments:{path:fixture}});assert.notEqual(r.isError,true);assert.match(JSON.stringify(r.content),/ZeroPoint WSS fixture/);};
+    const fixture=join(workspace,'fixture.txt');writeFileSync(fixture,'ZeroPoint WSS fixture');
+    const read=async()=>{const r=await client.callTool({name:'ci__read_file',arguments:{path:'fixture.txt'}});assert.notEqual(r.isError,true);assert.match(JSON.stringify(r.content),/ZeroPoint WSS fixture/);};
     await read();
-    const denied=await client.callTool({name:'ci__write_file',arguments:{path:fixture,content:'not allowed'}});assert.equal(denied.isError,true);
+    const outside=await client.callTool({name:'ci__read_file',arguments:{path:'../cert.pem'}});
+    assert.equal(outside.isError,true);
+    const denied=await client.callTool({name:'ci__write_file',arguments:{path:'fixture.txt',content:'not allowed'}});assert.equal(denied.isError,true);
     assert.equal(readFileSync(fixture,'utf8'),'ZeroPoint WSS fixture');
     for(const socket of sockets)socket.destroy();
-    await until(()=>agent.logs().includes('Gateway disconnected'),'agent notices disconnect');
-    await until(async()=> (await status()).devices[0].online && (agent.logs().match(/Gateway connected/g)||[]).length>=2,'agent reconnect');
+    await until(()=>agent.logs().includes('Device disconnected; reconnecting'),'agent notices disconnect');
+    await until(async()=> (await status()).devices[0].online && (agent.logs().match(/ZeroPoint device agent connected/g)||[]).length>=2,'agent reconnect');
     await read();
     assert.equal(agent.child.exitCode,null);
   }catch(e){throw Error(e.message+'\nGateway: '+gateway.logs()+'\nAgent: '+agent.logs(),{cause:e});}

@@ -10,7 +10,7 @@ try {
     $config = ".env.agent.$DeviceId"
     if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { throw "Missing private agent configuration: $config" }
     if ((Get-Item -LiteralPath $config).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Agent config must not be a reparse point.' }
-    if (-not (Test-Path -LiteralPath 'node_modules/@wonderwhy-er/desktop-commander')) {
+    if (-not (Test-Path -LiteralPath 'node_modules/@modelcontextprotocol/sdk')) {
         & npm.cmd ci --ignore-scripts --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
     }

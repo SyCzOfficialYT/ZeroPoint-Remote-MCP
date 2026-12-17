@@ -21,14 +21,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for package in @wonderwhy-er/desktop-commander exceljs unzipper zod zod-to-json-schema glob uuid; do
+          for package in @modelcontextprotocol/sdk jose ws; do
             printf '\n--- %s ---\n' "$package"
             npm view "$package" version dependencies --json
-          done
-          echo '--- Candidate patch versions (metadata only) ---'
-          for spec in 'unzipper@>0.12.4' 'zod@>=4.6.6' 'zod@3' 'glob@>14.0.5' 'uuid@>=11.1.1'; do
-            printf '\n--- %s ---\n' "$spec"
-            npm view "$spec" version --json || echo 'No matching published version or registry error'
           done
       - name: Preserve machine-readable audit evidence
         shell: bash

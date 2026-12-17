@@ -1,65 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createDefaultAgentBackend } from '../src/agent.mjs';
 
-test('local stdio engine exposes required tool families', {timeout:60000}, async t=>{
-  const require=createRequire(import.meta.url);
-  const entry=join(dirname(require.resolve('@wonderwhy-er/desktop-commander/package.json')),'dist','index.js');
-  const transport=new StdioClientTransport({command:process.execPath,args:[entry,'--no-onboarding'],env:{...process.env,DESKTOP_COMMANDER_DISABLE_TELEMETRY:'1'},stderr:'pipe'});
-  const client=new Client({name:'engine-discovery-test',version:'1'});
-  t.after(()=>client.close());
-  await client.connect(transport);
-  const names=new Set();let cursor;
-  do{const result=await client.listTools(cursor?{cursor}:{});for(const tool of result.tools)names.add(tool.name);cursor=result.nextCursor;}while(cursor);
-  for(const name of ['read_file','write_file','list_directory','get_file_info','start_process','read_process_output','start_search','get_more_search_results'])assert.ok(names.has(name),'Missing upstream tool: '+name);
-  for(const name of ['read_multiple_files','create_directory','move_file','edit_block','list_processes','list_sessions','interact_with_process','force_terminate','stop_search','list_searches'])assert.ok(names.has(name),'Missing upstream tool: '+name);
-  const dir=await mkdtemp(join(tmpdir(),'zeropoint-ci-'));
+test('native default launcher requires workspace and intersects permissions with local mode',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'zp-native-ci-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  const file=join(dir,'fixture.txt');
-  await writeFile(file,'ZeroPoint isolated fixture','utf8');
-  const result=await client.callTool({name:'read_file',arguments:{path:file}});
-  assert.notEqual(result.isError,true,JSON.stringify(result.content));
-  assert.match(JSON.stringify(result.content),/ZeroPoint isolated fixture/);
-  const call=async(name,args={})=>{
-    const r=await client.callTool({name,arguments:args});
-    assert.notEqual(r.isError,true,name+': '+JSON.stringify(r.content));
-    return JSON.stringify(r.content);
-  };
-  const sub=join(dir,'work');await call('create_directory',{path:sub});assert.ok((await stat(sub)).isDirectory());
-  const created=join(sub,'created.txt');
-  await call('write_file',{path:created,content:'alpha beta',mode:'rewrite'});
-  assert.match(await readFile(created,'utf8'),/alpha beta/);
-  await call('edit_block',{file_path:created,old_string:'beta',new_string:'gamma',expected_replacements:1});
-  assert.match(await readFile(created,'utf8'),/alpha gamma/);
-  const moved=join(sub,'moved.txt');await call('move_file',{source:created,destination:moved});
-  assert.match(await readFile(moved,'utf8'),/alpha gamma/);
-  await assert.rejects(stat(created),{code:'ENOENT'});
-  assert.match(await call('list_directory',{path:sub,depth:1}),/moved.txt/);
-  assert.match(await call('read_multiple_files',{paths:[file,moved]}),/alpha gamma/);
-  assert.match(await call('get_file_info',{path:moved}),/size/i);
-  await call('list_processes');await call('list_sessions');
-  // A fixed benign command on the disposable CI runner only; never disable upstream review.
-  const terminal=await call('start_process',{command:'echo ZEROPOINT_CI_TERMINAL',timeout_ms:5000});
-  assert.match(terminal,/ZEROPOINT_CI_TERMINAL/);
-  // A bounded, disposable child that receives stdin and echoes a fixed marker.
-  const script=join(dir,'interactive.cjs');
-  await writeFile(script,"process.stdin.once('data',()=>{console.log('ZEROPOINT_INTERACTIVE_REPLY');process.exit(0)});setTimeout(()=>process.exit(2),15000);console.log('READY');",'utf8');
-  const start=await client.callTool({name:'start_process',arguments:{command:'node "'+script+'"',timeout_ms:1000}});
-  assert.notEqual(start.isError,true,JSON.stringify(start.content));
-  const pid=start.structuredContent?.pid??Number(JSON.stringify(start.content).match(/PID (\d+)/)?.[1]);
-  assert.ok(Number.isInteger(pid)&&pid>0,'Expected a live child PID');
-  try{
-    const reply=await call('interact_with_process',{pid,input:'fixture-input',timeout_ms:3000});
-    if(!reply.includes('ZEROPOINT_INTERACTIVE_REPLY')){
-      assert.match(await call('read_process_output',{pid,timeout_ms:3000,offset:0}),/ZEROPOINT_INTERACTIVE_REPLY/);
-    }else assert.match(reply,/ZEROPOINT_INTERACTIVE_REPLY/);
-  }finally{
-    await client.callTool({name:'force_terminate',arguments:{pid}}).catch(()=>{});
-  }
-
+  const root=join(dir,'workspace');await mkdir(root);await writeFile(join(root,'fixture.txt'),'ZeroPoint isolated fixture');
+  await writeFile(join(dir,'outside.txt'),'outside');
+  await assert.rejects(createDefaultAgentBackend({ZP_ALLOWED_TOOLS:'read_file'}),/ZP_PORTABLE_WORKSPACE/);
+  const env={ZP_PORTABLE_WORKSPACE:root,ZP_ALLOWED_TOOLS:'read_file,write_file,start_process'};
+  const ro=await createDefaultAgentBackend(env);t.after(()=>ro.close());
+  assert.deepEqual(ro.tools.map(t=>t.name),['read_file']);
+  assert.match((await ro.execute('read_file',{path:'fixture.txt'})).content[0].text,/ZeroPoint isolated fixture/);
+  assert.equal((await ro.execute('read_file',{path:'../outside.txt'})).isError,true);
+  assert.equal((await ro.execute('write_file',{path:'new.txt',content:'x'})).isError,true);
+  assert.equal((await ro.execute('start_process',{profile:'diagnostic'})).isError,true);
+  await assert.rejects(createDefaultAgentBackend({...env,ZP_ALLOWED_TOOLS:'edit_block'}),/No permitted native tools/);
+  const b=await createDefaultAgentBackend({...env,ZP_ALLOWED_TOOLS:'*',ZP_PORTABLE_MODE:'write',ZP_PORTABLE_DIAGNOSTICS:'enabled'});t.after(()=>b.close());
+  const call=async(n,a={})=>{const r=await b.execute(n,a);assert.notEqual(r.isError,true,JSON.stringify(r));return JSON.parse(r.content[0].text);};
+  for(const n of ['read_file','write_file','list_directory','get_file_info','read_multiple_files','create_directory','move_text_file','replace_file','start_search','get_more_search_results','stop_search','list_searches','start_process','read_process_output','interact_with_process','terminate_process','list_sessions'])assert.ok(b.tools.some(t=>t.name===n),n);
+  await call('create_directory',{path:'work'});
+  const first=await call('write_file',{path:'work/created.txt',content:'alpha beta'});
+  const edit=await call('replace_file',{path:'work/created.txt',content:'alpha gamma',expected_sha256:first.sha256});
+  await call('move_text_file',{path:'work/created.txt',destination:'work/moved.txt',expected_sha256:edit.sha256});
+  assert.equal(await readFile(join(root,'work/moved.txt'),'utf8'),'alpha gamma');
+  assert.equal((await b.execute('write_file',{path:'work/moved.txt',content:'overwrite'})).isError,true);
+  assert.equal((await b.execute('start_process',{profile:'arbitrary'})).isError,true);
+  const proc=await call('start_process',{profile:'interactive'});
+  await call('interact_with_process',{session_id:proc.session_id,text:'ZEROPOINT_INTERACTIVE_REPLY\n',close_stdin:true});
+  for(let i=0;i<100;i++){const r=await call('read_process_output',{session_id:proc.session_id});if(r.state!=='running'){assert.equal(r.exitCode,0);assert.match(r.output,/ZEROPOINT_INTERACTIVE_REPLY/);return;}await sleep(50);}
+  assert.fail('Interactive fixture did not finish');
 });

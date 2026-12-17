@@ -26,6 +26,16 @@ test('document agent: PDF DOCX XLSX round trips and rejection paths',{timeout:12
   await writeFile('/documents/bad.docx','not a zip');
   await deny('read_docx',{filename:'bad.docx'});
   const ro=createDocumentBackend();
-  assert.equal(ro.tools.length,5);
+  assert.deepEqual(ro.tools.map(t=>t.name).sort(),[
+    'document_info','list_documents','read_pdf','read_docx','read_xlsx','document_revision'
+  ].sort());
+  assert.ok(ro.tools.every(t=>t.annotations.readOnlyHint));
+  assert.match((await (async()=>{
+    const r=await ro.execute('document_revision',{filename:'fixture.pdf'});
+    assert.notEqual(r.isError,true,JSON.stringify(r));
+    return r.content[0].text;
+  })()),/[a-f0-9]{64}/);
+  for(const name of ['create_docx','create_xlsx','edit_docx_text','edit_xlsx_cell','select_pdf_pages'])
+    assert.equal((await ro.execute(name,{})).isError,true,name);
   assert.equal((await ro.execute('create_pdf',{filename:'denied.pdf',text:'x'})).isError,true);
 });
