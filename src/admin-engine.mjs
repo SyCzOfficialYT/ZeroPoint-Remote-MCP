@@ -668,7 +668,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   if(operator&&policy.terminal&&platform()==='linux'){
     const approved=[...policy.profiles.values()].filter(p=>!p.sudo||policy.sudoProfiles);
     add(descriptor('terminal_commands','List locally approved exact terminal commands. Never place secrets in profiles.'),()=>({commands:approved.map(p=>({executable:p.executable,args:p.args,sudo:p.sudo})),sudoEnabled:policy.sudoProfiles,unrestrictedTerminal:policy.unrestrictedTerminal}));
-    add(descriptor('terminal_execute',policy.unrestrictedTerminal?'Execute any absolute executable with explicit arguments as the local account or via OS-authorized noninteractive sudo. Full host access in this opt-in mode.':'Execute an exact locally approved command with no shell evaluation. Elevated commands require explicit local sudo policy.',{executable:str(1024),args:{type:'array',maxItems:32,items:{type:'string',maxLength:1024}},sudo:{type:'boolean'}},['executable','args','sudo'],false),async a=>{
+    add(descriptor('terminal_execute',policy.unrestrictedTerminal?'Execute any absolute executable with explicit arguments as the local account or via OS-authorized noninteractive sudo. Full host access in this opt-in mode.':'Execute an exact locally approved command with no shell evaluation. Elevated commands require explicit local sudo policy.',{executable:str(1024),args:{type:'array',maxItems:32,items:{type:'string',maxLength:10000}},sudo:{type:'boolean'}},['executable','args','sudo'],false),async a=>{
       const matches=approved.filter(p=>p.executable===a.executable&&p.sudo===a.sudo&&p.args.length===a.args.length&&p.args.every((v,i)=>v===a.args[i]));
       let p;
       if(policy.unrestrictedTerminal){
