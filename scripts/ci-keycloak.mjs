@@ -24,8 +24,8 @@ const issuer=origin+'/realms/zeropoint',clientId='zp-ci-client';
 const rand=()=>randomBytes(32).toString('hex');
 function availableTestImage(){
   // Source tags are not proof that a corresponding container has been published.
-  // Choose only an explicitly reviewed test candidate, never a floating latest tag.
-  for(const tag of ['26.6.5','26.6.4','26.5.6','26.4.7']){
+  // Use a pinned release containing Keycloak #50999's refresh-rotation fix; never silently fall back to an affected release.
+  for(const tag of ['26.8.3']){
     const image='quay.io/keycloak/keycloak:'+tag;
     try{execFileSync('docker',['manifest','inspect',image],{stdio:'ignore',timeout:30000});console.log('CI identity image: '+image);return image;}catch{}
   }
@@ -119,19 +119,32 @@ try{
   const tokenResponse=await exchange();assert.equal(tokenResponse.status,200,'PKCE exchange failed');
   const token=await tokenResponse.json();assert.ok(token.access_token);const claims=decodeJwt(token.access_token);
   assert.equal(claims.sub,owner);assert.equal(claims.iss,issuer);assert.ok([claims.aud].flat().includes(resource));
-  assert.equal((await exchange()).status,400,'Authorization code replay must fail');
+  assert.equal(token.expires_in,900,'Configured access token lifetime');
+  assert.ok(token.refresh_token,'Refresh token missing');
+  const refresh=(refreshToken)=>request(discovery.token_endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Authorization:'Basic '+Buffer.from(clientId+':'+clientSecret).toString('base64')},body:new URLSearchParams({grant_type:'refresh_token',refresh_token:refreshToken})});
+  const firstRefresh=await refresh(token.refresh_token);
+  assert.equal(firstRefresh.status,200,'Refresh must work without interactive login: '+(firstRefresh.ok?'ok':(await firstRefresh.clone().json()).error));
+  const refreshed=await firstRefresh.json();
+  assert.ok(refreshed.access_token&&refreshed.refresh_token);
+  assert.notEqual(refreshed.refresh_token,token.refresh_token,'Refresh token must rotate');
+  const secondRefresh=await refresh(refreshed.refresh_token);
+  assert.equal(secondRefresh.status,200,'The rotated refresh token must remain usable: '+(secondRefresh.ok?'ok':(await secondRefresh.clone().json()).error));
+  const latest=await secondRefresh.json();
+  assert.ok(latest.access_token&&latest.refresh_token);
   gateway=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,NODE_EXTRA_CA_CERTS:cert,ZP_PUBLIC_URL:'https://mcp.example.invalid',ZP_BIND:'127.0.0.1',ZP_PORT:'18787',ZP_DEVICES:JSON.stringify({ci:rand()}),ZP_CLIENT_TOKEN:'',ZP_ADMIN_TOKEN:'',ZP_ENROLLMENT_FILE:'',ZP_METRICS_FILE:'',ZP_OAUTH_ISSUER:issuer,ZP_OAUTH_JWKS:discovery.jwks_uri,ZP_OAUTH_AUDIENCE:resource,ZP_OAUTH_OWNER_SUB:owner,ZP_OAUTH_CLIENT_ID:clientId,ZP_OAUTH_TOKEN_TYPE:'Bearer'},stdio:['ignore','pipe','pipe']});
   gateway.stdout.resume();gateway.stderr.resume();
   const base='http://127.0.0.1:18787';
   await until(async()=> (await fetch(base+'/health')).ok,'gateway startup',15000);
   assert.equal((await fetch(base+'/api/status')).status,401);
   assert.equal((await fetch(base+'/api/status',{headers:{Authorization:'Bearer invalid'}})).status,401);
-  const good=await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+token.access_token}});
+  const good=await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+latest.access_token}});
   assert.equal(good.status,200,'Gateway must accept a real Keycloak token');
   client=new Client({name:'keycloak-ci',version:'1'});
-  await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+token.access_token}}}));
+  await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+latest.access_token}}}));
   assert.ok((await client.listTools()).tools.some(t=>t.name==='list_paired_devices'));
-  console.log('Real Keycloak authorization, consent, S256 PKCE, replay rejection and MCP gateway authentication passed.');
+  assert.equal((await refresh(token.refresh_token)).status,400,'Old refresh token replay must fail');
+  assert.equal((await exchange()).status,400,'Authorization code replay must fail');
+  console.log('Real Keycloak authorization, consent, S256 PKCE, token rotation, refresh, replay rejection and MCP gateway authentication passed.');
 }finally{
   if(client)await client.close();await stopChild(gateway);
   for(const s of socks)s.destroy();if(proxy)await new Promise(r=>proxy.close(r));

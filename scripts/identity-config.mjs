@@ -11,7 +11,7 @@ export function realmConfig(rawResource,clientId,rawRedirect,publicClient=false)
   return {
     realm:'zeropoint',enabled:true,sslRequired:'all',registrationAllowed:false,
     resetPasswordAllowed:false,rememberMe:false,loginWithEmailAllowed:false,
-    bruteForceProtected:true,accessTokenLifespan:300,ssoSessionIdleTimeout:1800,
+    bruteForceProtected:true,accessTokenLifespan:900,ssoSessionIdleTimeout:604800,ssoSessionMaxLifespan:2592000,
     revokeRefreshToken:true,refreshTokenMaxReuse:0,
     clientScopes:[{name:'zeropoint:access',protocol:'openid-connect',
       attributes:{'include.in.token.scope':'true','display.on.consent.screen':'true','consent.screen.text':'Access your enrolled ZeroPoint devices'},

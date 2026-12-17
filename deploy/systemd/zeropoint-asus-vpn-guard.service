@@ -1,0 +1,22 @@
+[Unit]
+Description=ZeroPoint ASUS WireGuard LAN policy guard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pc1
+Group=pc1
+EnvironmentFile=/etc/zeropoint/asus-vpn-guard.env
+ExecStart=/usr/local/libexec/zeropoint-vpn-guard/asus-vpn-guard.sh repair
+TimeoutStartSec=35
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check ASUS WireGuard LAN policy every two minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=2min
+AccuracySec=15s
+Unit=zeropoint-asus-vpn-guard.service
+
+[Install]
+WantedBy=timers.target
