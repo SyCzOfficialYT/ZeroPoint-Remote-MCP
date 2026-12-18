@@ -123,6 +123,7 @@ async function invoke(id,name,args,actor){
   // Keep the lease conservatively until that bound has elapsed; no privileged status polling.
   let deferred=false;
   try{
+    if(!access.canCall(actor,id+'__'+name,live.get(id)?.tools.get(name))||!access.canSeeDevice(actor,indicator))return errorResult('Tool authorization changed');
     const result=await relayCall(id,name,args,actor);
     if(result?.isError&&result.content?.some(c=>/timed out|disconnected|Transport failed|outcome may be unknown/i.test(c.text??''))){
       deferred=true; // uncertain outcome: lease expires instead of prematurely hiding the indicator
