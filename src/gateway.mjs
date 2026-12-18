@@ -1,3 +1,4 @@
+import { universalCatalog, resolveUniversalTool } from './universal-routing.mjs';
 import http from 'node:http';
 import { Metrics } from './metrics.mjs';
 import { Enrollment } from './enrollment.mjs';
@@ -133,7 +134,12 @@ function makeMcp(actor) {
     {name:'list_paired_devices',description:'List explicitly enrolled devices and online state',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
     {name:'ping_device',description:'Check the current relay connection for an enrolled device; does not execute a command.',inputSchema:{type:'object',properties:{device_id:{type:'string'}},required:['device_id'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
     ...[...live].flatMap(([id,d]) => [...d.tools.values()].map(t => ({...t,name:id+'__'+t.name,description:'['+id+'] '+t.description})))
-  ].filter(t=>access.canCall(actor,t.name,t))}));
+  ].filter(t=>access.canCall(actor,t.name,t)).concat(
+    [...universalCatalog(live,access,actor)].filter(([name])=>!name.includes('__')&&!['list_paired_devices','ping_device'].includes(name)).map(([name,entries])=>({
+      name,description:'Execute '+name+' on an authorized device. Use list_paired_devices to select a device.',
+      inputSchema:{type:'object',properties:{device_id:{type:'string',enum:entries.map(e=>e.id)},arguments:{type:'object',additionalProperties:true}},required:['device_id','arguments'],additionalProperties:false}
+    }))
+  )}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     if (params.name === 'list_paired_devices' && !access.canListDevices(actor)) return errorResult('Tool not authorized');
     if (params.name === 'list_paired_devices') return {content:[{type:'text',text:JSON.stringify(deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)))}]};
@@ -142,6 +148,13 @@ function makeMcp(actor) {
       const id=params.arguments?.device_id;
       if(typeof id!=='string'||!access.canSeeDevice(actor,id)||!registered(id))return errorResult('Unknown enrolled device');
       return {content:[{type:'text',text:JSON.stringify(statusOf(id))}]};
+    }
+    if (!params.name.includes('__')) {
+      const args=params.arguments;
+      if (!args || Object.keys(args).some(k=>!['device_id','arguments'].includes(k)) || !args.arguments || typeof args.arguments!=='object' || Array.isArray(args.arguments)) return errorResult('Invalid routing arguments');
+      const target=resolveUniversalTool(live,access,actor,params.name,args.device_id);
+      if(!target)return errorResult('Tool not authorized or unavailable');
+      return await invoke(target.id,target.name,args.arguments,actor);
     }
     const split = params.name.indexOf('__');
     if (split < 1) return errorResult('Unknown tool');
