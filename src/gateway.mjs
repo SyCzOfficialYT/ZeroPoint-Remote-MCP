@@ -176,9 +176,12 @@ const server = http.createServer(async (req,res) => {
       if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
       if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
       const isRedeem=path==='/api/enrollment/redeem';
-      if(!isRedeem&&!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      const enrollmentAdmin=equalSecret(bearer(req.headers.authorization),adminToken);
+      const enrollmentActor=!isRedeem&&!enrollmentAdmin?await authorize(req):null;
+      if(!isRedeem&&!enrollmentAdmin&&!enrollmentActor)return reply(res,401,{error:'unauthorized'});
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
       if(!body||typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+      if(!isRedeem&&!enrollmentAdmin&&!access.canEnroll(enrollmentActor,body.id))return reply(res,403,{error:'forbidden'});
       if(isRedeem){
         const result=enrollment.redeem(body.id,body.code);
         if(!result)return reply(res,403,{error:'invalid_or_expired_code'});
