@@ -118,7 +118,7 @@ async function invoke(id,name,args,actor){
   if(!d||d.ws.readyState!==WebSocket.OPEN||!d.tools.has(name))return errorResult('Device/tool unavailable; refresh tool list');
   const indicator=visualHosts.get(id);
   if(!indicator||passiveHostCalls.has(name))return relayCall(id,name,args,actor);
-  if(!access.canSeeDevice(actor,indicator))return errorResult('Host indicator not authorized');
+  if(!access.sameDeviceTenant(id,indicator))return errorResult('Host indicator not authorized');
   const started=await indicatorCall(indicator,'visual_session_begin',{duration_ms:150000});
   let lease;
   try{
@@ -131,7 +131,7 @@ async function invoke(id,name,args,actor){
   // Keep the lease conservatively until that bound has elapsed; no privileged status polling.
   let deferred=false;
   try{
-    if(!access.canCall(actor,id+'__'+name,live.get(id)?.tools.get(name))||!access.canSeeDevice(actor,indicator))return errorResult('Tool authorization changed');
+    if(!access.canCall(actor,id+'__'+name,live.get(id)?.tools.get(name))||!access.sameDeviceTenant(id,indicator))return errorResult('Tool authorization changed');
     const result=await relayCall(id,name,args,actor);
     if(result?.isError&&result.content?.some(c=>/timed out|disconnected|Transport failed|outcome may be unknown/i.test(c.text??''))){
       deferred=true; // uncertain outcome: lease expires instead of prematurely hiding the indicator
