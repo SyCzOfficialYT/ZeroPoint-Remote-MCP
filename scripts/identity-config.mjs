@@ -32,7 +32,7 @@ export function dashboardClient(rawResource,clientId='zeropoint-dashboard'){
 }
 export function provisioningClient(clientId='zeropoint-provisioning'){
   if(!/^[a-zA-Z0-9._-]{3,80}$/.test(clientId))throw Error('Invalid provisioning client ID');
-  return {clientId,name:'ZeroPoint User Provisioning',enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:false,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:true,fullScopeAllowed:false,redirectUris:[],webOrigins:[],defaultClientScopes:[],optionalClientScopes:[]};
+  return {clientId,name:'ZeroPoint User Provisioning',enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:false,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:true,fullScopeAllowed:false,redirectUris:[],webOrigins:[],defaultClientScopes:['basic','roles'],optionalClientScopes:[]};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   const [resource,id,redirect,mode='confidential']=process.argv.slice(2);
