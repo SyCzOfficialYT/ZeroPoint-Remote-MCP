@@ -25,6 +25,11 @@ export function realmConfig(rawResource,clientId,rawRedirect,publicClient=false)
       defaultClientScopes:['basic','zeropoint:access'],optionalClientScopes:[]}]
   };
 }
+export function dashboardClient(rawResource,clientId='zeropoint-dashboard'){
+  const resource=secureUrl(rawResource,'https:');
+  if(resource.pathname!=='/mcp'||!/^[a-zA-Z0-9._-]{3,80}$/.test(clientId))throw Error('Invalid dashboard configuration');
+  return {clientId,name:'ZeroPoint Dashboard',enabled:true,protocol:'openid-connect',publicClient:true,standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,consentRequired:true,redirectUris:[resource.origin+'/'],webOrigins:[resource.origin],attributes:{'pkce.code.challenge.method':'S256'},defaultClientScopes:['basic','zeropoint:access'],optionalClientScopes:[]};
+}
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   const [resource,id,redirect,mode='confidential']=process.argv.slice(2);
   if(!['public','confidential'].includes(mode))throw Error('Choose public or confidential');
