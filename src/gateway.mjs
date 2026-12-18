@@ -237,7 +237,7 @@ const server = http.createServer(async (req,res) => {
       const enrollmentActor=!isRedeem&&!enrollmentAdmin?await authorize(req):null;
       if(!isRedeem&&!enrollmentAdmin&&!enrollmentActor)return reply(res,401,{error:'unauthorized'});
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
-      if(!body||typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+      if(!body||typeof body!=='object'||Array.isArray(body)||(path!=='/api/enrollment/self'&&(typeof body.id!=='string'||!DEVICE_ID.test(body.id))))return reply(res,400,{error:'invalid_device'});
       if(path==='/api/enrollment/self'){
         const tenant=access.tenantForOperator(enrollmentActor);
         if(!tenant||!tenantRegistry)return reply(res,403,{error:'forbidden'});
@@ -282,7 +282,7 @@ const server = http.createServer(async (req,res) => {
     if(path==='/api/status'){
       if(!isAdmin&&!access.canListDevices(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus().filter(d=>access.canSeeDevice(isAdmin?'local-owner':actor,d.id)),stats:isAdmin||access.isOwner(actor)?stats:undefined,metricsPersistent:isAdmin||access.isOwner(actor)?!!env.ZP_METRICS_FILE:undefined,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus().filter(d=>access.canSeeDevice(isAdmin?'local-owner':actor,d.id)),stats:isAdmin||access.isOwner(actor)?stats:undefined,metricsPersistent:isAdmin||access.isOwner(actor)?!!env.ZP_METRICS_FILE:undefined,monthlyQuota:null,canManage:isAdmin,canSelfEnroll:!!enrollment&&!!tenantRegistry&&!!access.tenantForOperator(actor)});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
