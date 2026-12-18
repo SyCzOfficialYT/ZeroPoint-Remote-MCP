@@ -23,7 +23,10 @@ try{
  mode=(await rl.question('Agent mode [workspace/native/admin]: ')).trim()||'workspace';
  if(!['workspace','native','admin'].includes(mode))throw Error('Invalid mode');
  if(mode!=='workspace'){
-  revision=(await rl.question('Reviewed full Git commit: ')).trim();
+  const head=spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'});
+  const current=head.status===0?head.stdout.trim():'';
+  const selected=(await rl.question('Reviewed Git commit'+(current?' ['+current+']':'')+': ')).trim();
+  revision=selected||current;
   if(!/^[a-f0-9]{40}$/.test(revision))throw Error('Full commit required');
   base=resolve((await rl.question('New private installation directory: ')).trim());
   if(existsSync(base))throw Error('Installation directory already exists');
