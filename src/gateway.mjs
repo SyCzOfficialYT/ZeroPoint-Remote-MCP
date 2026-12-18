@@ -24,6 +24,7 @@ if (!!adminToken !== !!env.ZP_ENROLLMENT_FILE) throw Error('Configure both ZP_AD
 if(adminToken && [...devices.values()].includes(adminToken))throw Error('Admin and device tokens must differ');
 const enrollment=adminToken ? new Enrollment(env.ZP_ENROLLMENT_FILE,devices) : null;
 const registered=id=>devices.has(id)||!!enrollment?.devices.has(id);
+const selfEnrollmentPending=new Map();
 const deviceAuth=(id,token)=>devices.has(id)?equalSecret(token,devices.get(id)):!!enrollment?.accepts(id,token);
 const staticToken = env.ZP_CLIENT_TOKEN ? secret(env.ZP_CLIENT_TOKEN, 'Client token') : null;
 if (staticToken && ([...devices.values()].includes(staticToken)||equalSecret(staticToken,adminToken))) throw new Error('Client and device tokens must differ');
@@ -247,7 +248,7 @@ const server = http.createServer(async (req,res) => {
         if(registered(id))return reply(res,409,{error:'device_unavailable'});
         try{
           access=tenantRegistry.assign(tenant,id);
-          try{return reply(res,201,{id,...enrollment.issue(id)});}
+          try{const issued=enrollment.issue(id);selfEnrollmentPending.set(id,{tenant,expires:Date.parse(issued.expiresAt)});return reply(res,201,issued);}
           catch{
             const next=tenantRegistry.list();
             next.find(t=>t.id===tenant).devices=next.find(t=>t.id===tenant).devices.filter(d=>d!==id);
@@ -260,6 +261,7 @@ const server = http.createServer(async (req,res) => {
       if(isRedeem){
         const result=enrollment.redeem(body.id,body.code);
         if(!result)return reply(res,403,{error:'invalid_or_expired_code'});
+        selfEnrollmentPending.delete(body.id);
         log('device_enrolled',{device:body.id});
         return reply(res,200,result);
       }
@@ -332,6 +334,18 @@ server.on('upgrade',(req,socket,head)=>{
     ws.on('close',()=>{clearTimeout(handshake);disconnect(id,d);log('device_offline',{device:id});});
   });
 });
+const cleanupEnrollment=setInterval(()=>{
+  for(const [id,p] of selfEnrollmentPending){
+    if(registered(id)){selfEnrollmentPending.delete(id);continue;}
+    if(p.expires>Date.now()||[...enrollment.pending.values()].some(v=>v.id===id&&v.expires>Date.now()))continue;
+    try{
+      const next=tenantRegistry.list(),entry=next.find(t=>t.id===p.tenant);
+      if(entry?.devices.includes(id)){entry.devices=entry.devices.filter(d=>d!==id);access=tenantRegistry.replace(next);}
+      selfEnrollmentPending.delete(id);
+    }catch{log('enrollment_cleanup_failed',{device:id});}
+  }
+},30000);
+cleanupEnrollment.unref();
 const heartbeat=setInterval(()=>{for(const d of live.values()){if(!d.alive){d.ws.terminate();continue;}d.alive=false;d.ws.ping();}},20000);
 heartbeat.unref();
 server.requestTimeout=120000;
