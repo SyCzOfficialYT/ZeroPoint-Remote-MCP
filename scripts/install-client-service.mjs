@@ -9,12 +9,15 @@ if(!DEVICE_ID.test(id||''))throw Error('Usage: node scripts/install-client-servi
 if(process.platform!=='linux')throw Error('Linux systemd user service required');
 const root=fileURLToPath(new URL('../',import.meta.url));
 const config=resolve('.env.agent.'+id);
-if(!existsSync(config))throw Error('Pair client first');
+const [base,mode]=process.argv.slice(3);
+if(base&&(!['portable','admin'].includes(mode)||!existsSync(resolve(base,'selected.json'))))throw Error('Prepared native installation required');
+if(!base&&!existsSync(config))throw Error('Pair client first');
+const agentArgs=base?[resolve(root,'scripts/native-update.mjs'),resolve(base),mode]:['--env-file='+config,resolve(root,'src/agent.mjs')];
 const quote=s=>'"'+s.replace(/[%$"\\\r\n]/g,c=>{if(c==='%'||c==='$')return c+c;if(c==='"'||c==='\\')return '\\'+c;throw Error('Invalid path');})+'"';
 const dir=join(homedir(),'.config/systemd/user');
 mkdirSync(dir,{recursive:true,mode:0o700});
 const name='zeropoint-client-'+id+'.service';
-const unit=['[Unit]','Description=ZeroPoint paired client '+id,'[Service]','Type=simple','WorkingDirectory='+quote(root),'ExecStart='+[process.execPath,'--env-file='+config,resolve(root,'src/agent.mjs')].map(quote).join(' '),'Restart=on-failure','RestartSec=5','[Install]','WantedBy=default.target',''].join('\n');
+const unit=['[Unit]','Description=ZeroPoint paired client '+id,'[Service]','Type=simple','WorkingDirectory='+quote(root),'ExecStart='+[process.execPath,...agentArgs].map(quote).join(' '),'Restart=on-failure','RestartSec=5','[Install]','WantedBy=default.target',''].join('\n');
 writeFileSync(join(dir,name),unit,{mode:0o600,flag:'wx'});
 for(const args of [['--user','daemon-reload'],['--user','enable','--now',name]]){
  const r=spawnSync('systemctl',args,{stdio:'inherit'});
