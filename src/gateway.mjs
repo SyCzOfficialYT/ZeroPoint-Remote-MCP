@@ -238,6 +238,22 @@ const server = http.createServer(async (req,res) => {
       if(!isRedeem&&!enrollmentAdmin&&!enrollmentActor)return reply(res,401,{error:'unauthorized'});
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
       if(!body||typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+      if(path==='/api/enrollment/self'){
+        const tenant=access.tenantForOperator(enrollmentActor);
+        if(!tenant||!tenantRegistry)return reply(res,403,{error:'forbidden'});
+        const id='dev-'+randomBytes(9).toString('hex');
+        if(registered(id))return reply(res,409,{error:'device_unavailable'});
+        try{
+          access=tenantRegistry.assign(tenant,id);
+          try{return reply(res,201,{id,...enrollment.issue(id)});}
+          catch{
+            const next=tenantRegistry.list();
+            next.find(t=>t.id===tenant).devices=next.find(t=>t.id===tenant).devices.filter(d=>d!==id);
+            access=tenantRegistry.replace(next);
+            throw Error('Enrollment failed');
+          }
+        }catch{return reply(res,409,{error:'device_enrollment_failed'});}
+      }
       if(!isRedeem&&!enrollmentAdmin&&!access.canEnroll(enrollmentActor,body.id))return reply(res,403,{error:'forbidden'});
       if(isRedeem){
         const result=enrollment.redeem(body.id,body.code);
