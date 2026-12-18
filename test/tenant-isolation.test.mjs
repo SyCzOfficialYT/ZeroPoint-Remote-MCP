@@ -6,3 +6,4 @@ for(const [actor,own,other] of [['alice','h3x','rias'],['bob','rias','h3x']]) te
 test('unknown subject denied',()=>{assert(!p.canSeeDevice('unknown','h3x'));assert(!p.canCall('unknown','h3x__terminal_execute',{}));});
 
 test('tenant lookup is explicit',()=>{assert.equal(p.tenantOfDevice('h3x'),'one');assert.equal(p.tenantOfSubject('bob'),'two');assert.equal(p.tenantOfDevice('unknown'),null);assert.equal(p.tenantOfSubject('owner'),null);});
+test('new tenant starts without device access',()=>{const q=createAccessPolicy(null,'owner',JSON.stringify([{id:'new',devices:[],members:[{subject:'new-user',role:'operator'}]}]));assert.equal(q.tenantOfSubject('new-user'),'new');assert(!q.canSeeDevice('new-user','h3x'));assert(!q.canCall('new-user','h3x__terminal_execute',{}));});
