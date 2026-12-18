@@ -34,8 +34,8 @@ try{
  }else{
  workspace=resolve((await rl.question('Dedicated workspace [./zeropoint-workspace]: ')).trim()||'zeropoint-workspace');
  if(/[\r\n"]/.test(workspace))throw Error('Unsupported workspace path');
- if(['linux','win32'].includes(process.platform))autostart=/^(y|j|yes|ja)$/i.test((await rl.question('Start automatically at login? [y/N]: ')).trim());
  }
+ if(['linux','win32'].includes(process.platform))autostart=/^(y|j|yes|ja)$/i.test((await rl.question('Start automatically at login? [y/N]: ')).trim());
 }finally{rl.close();}
 if(mode==='workspace')mkdirSync(workspace,{recursive:true,mode:0o700});
 const pair=spawnSync(process.execPath,[resolve(root,'scripts/pair.mjs'),gateway.origin,id],{stdio:'inherit'});
@@ -47,6 +47,12 @@ if(mode!=='workspace'){
  if(policy)args.push(policy);
  const result=spawnSync(process.execPath,args,{stdio:'inherit'});
  if(result.status!==0)throw Error('Paired, but native bootstrap failed');
+ if(autostart){
+  const script=process.platform==='win32'?'install-client-windows.mjs':'install-client-service.mjs';
+  const service=spawnSync(process.execPath,[resolve(root,'scripts',script),id,base,nativeMode],{stdio:'inherit'});
+  if(service.status!==0)throw Error('Native installation prepared, but autostart failed');
+  process.exit(0);
+ }
  const agent=spawnSync(process.execPath,[resolve(root,'scripts/native-update.mjs'),base,nativeMode],{stdio:'inherit'});
  process.exit(agent.status??1);
 }
