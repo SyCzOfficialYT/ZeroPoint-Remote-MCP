@@ -190,7 +190,21 @@ const server = http.createServer(async (req,res) => {
       if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
       if(typeof body?.username!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$/.test(body.username))return reply(res,400,{error:'invalid_username'});
-      try{const user=await identityProvisioner.create(body.username);log('identity_created_disabled');return reply(res,201,{user});}
+      const automatic=body.tenant!==undefined||body.device!==undefined;
+      const available=()=>!registered(body.device)&&!tenantStore.list().some(t=>t.id===body.tenant||t.devices.includes(body.device));
+      if(automatic&&(!/^[a-z][a-z0-9-]{0,47}$/.test(body.tenant||'')||!DEVICE_ID.test(body.device||'')||!available()))return reply(res,409,{error:'invalid_or_unavailable_assignment'});
+      try{
+        const user=await identityProvisioner.create(body.username);
+        log('identity_created_disabled');
+        if(!automatic)return reply(res,201,{user});
+        if(!available())return reply(res,409,{error:'assignment_changed',user});
+        try{
+          const tenant={id:body.tenant,devices:[body.device],members:[{subject:user.subject,role:'operator'}]};
+          tenantStore.replace([...tenantStore.list(),tenant]);
+          if(enrollment)for(const [key,p] of enrollment.pending)if(p.id===body.device)enrollment.pending.delete(key);
+          return reply(res,201,{user,tenant});
+        }catch{return reply(res,409,{error:'assignment_failed',user});}
+      }
       catch{return reply(res,502,{error:'identity_creation_failed_or_uncertain'});}
     }
     if(path==='/api/tenants'){
