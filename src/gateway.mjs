@@ -228,9 +228,9 @@ const server = http.createServer(async (req,res) => {
     const actor = path==='/api/status'&&isAdmin?'owner-admin':await authorize(req);
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
-      if(!isAdmin&&!access.isOwner(actor))return reply(res,403,{error:'forbidden'});
+      if(!isAdmin&&!access.canListDevices(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats,metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:{calls:null},metricsPersistent:isAdmin&&!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
