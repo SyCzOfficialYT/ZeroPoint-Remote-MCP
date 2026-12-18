@@ -1,0 +1,11 @@
+import {spawnSync} from 'node:child_process';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {existsSync} from 'node:fs';
+const root=fileURLToPath(new URL('../',import.meta.url));
+const output=resolve(process.argv[2]??'zeropoint-installer.zip');
+if(existsSync(output))throw Error('Output already exists');
+const paths=['scripts/setup-device.mjs','scripts/install-universal.mjs','scripts/prepare-native.mjs','scripts/pair-native.mjs','scripts/autostart-linux.mjs','scripts/autostart-windows.ps1','src/fixture-agent.mjs','src/security.mjs','src/workspace.mjs','src/process-engine.mjs','src/portable-agent.mjs','src/admin-engine.mjs','src/admin-agent.mjs','admin-policy.example.json','gateway/package.json','gateway/package-lock.json'];
+const result=spawnSync('git',['archive','--format=zip','--prefix=zeropoint-installer/','--output='+output,'HEAD',...paths],{cwd:root,stdio:'inherit'});
+if(result.error||result.status!==0)throw Error('Archive generation failed');
+console.log(output);
