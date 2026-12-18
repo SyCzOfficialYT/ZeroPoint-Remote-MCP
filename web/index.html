@@ -8,11 +8,11 @@
 <p id="error" class="error" role="alert"></p>
 <div id="content" hidden><div class="grid"><article class="metric"><small>Online / registriert</small><div class="value" id="online">–</div></article><article class="metric"><small>Werkzeuge online</small><div class="value" id="tools">–</div></article><article class="metric"><small>Erfasste Aufrufe</small><div class="value" id="calls">–</div></article><article class="metric"><small>Monatskontingent</small><div class="value">Keines</div></article></div><section><header><h2>Geräte</h2><div><button id="refresh">Aktualisieren</button> <button id="logout">Trennen</button></div></header><div id="devices"></div></section><section id="tenants" hidden><h2>Mandantenverwaltung</h2><form id="tenantform"><label for="tenantid">Mandantenname</label><div class="form"><input id="tenantid" required placeholder="maurice"><input id="subject" placeholder="Bestehende OAuth-ID (optional)"><button>Hinzufügen</button></div></form><pre id="tenantcredentials" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="clearcredentials" type="button">Zugangsdaten ausblenden</button><div id="tenantlist"></div></section><section id="manage" hidden><h2>Gerät koppeln</h2><p>Erzeuge einen einmaligen Code und übertrage ihn ausschließlich an dein eigenes Gerät. Fünf Minuten gültig.</p><form id="pairform"><label for="deviceid">Geräte-ID</label><div class="form"><input id="deviceid" pattern="[a-z][a-z0-9-]{0,23}" required><button>Code erzeugen</button></div></form><pre id="paircode" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></section><footer>Geräteverwaltung ist rollenabhängig. Zugangstoken bleiben ausschließlich im Arbeitsspeicher.</footer></div>
 </main><script>
-const el=id=>document.getElementById(id);let token='',timer=null,epoch=0;
+const el=id=>document.getElementById(id);let token='',timer=null,epoch=0,oauthTimer=null,oauthRefresh=null;
 function text(id,v){el(id).textContent=v}
-function logout(){epoch++;token='';clearInterval(timer);timer=null;el('content').hidden=true;el('login').hidden=false;text('status','Nicht verbunden');el('devices').replaceChildren();el('manage').hidden=true;el('tenants').hidden=true;el('tenantlist').replaceChildren();text('tenantcredentials','');text('paircode','')}
+function logout(){epoch++;clearTimeout(oauthTimer);oauthTimer=null;oauthRefresh=null;token='';clearInterval(timer);timer=null;el('content').hidden=true;el('login').hidden=false;text('status','Nicht verbunden');el('devices').replaceChildren();el('manage').hidden=true;el('tenants').hidden=true;el('tenantlist').replaceChildren();text('tenantcredentials','');text('paircode','')}
 async function refresh(){if(!token)return;const current=epoch;try{const r=await fetch('/api/status',{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(current!==epoch)return;if(!r.ok){if(r.status===401)logout();throw Error('Gateway: HTTP '+r.status)}const data=await r.json();if(current!==epoch)return;text('error','');text('status','Verbunden · '+data.version);el('content').hidden=false;el('login').hidden=true;el('manage').hidden=!data.canManage;if(data.canManage)await refreshTenants(current);text('online',data.devices.filter(d=>d.online).length+' / '+data.devices.length);text('tools',data.devices.reduce((s,d)=>s+d.tools,0));text('calls',data.stats?.calls??'–');el('devices').replaceChildren();for(const d of data.devices){const a=document.createElement('article');a.className='device';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('p'),state=document.createElement('span');name.textContent=d.id;meta.textContent=d.tools+' Tools · '+d.pending+' aktiv · '+(d.lastSeen?new Date(d.lastSeen).toLocaleString():'Noch nicht verbunden');state.textContent=d.online?'Online':'Offline';state.className=d.online?'online':'offline';info.append(name,meta);a.append(info,state);if(data.canManage&&d.managed){const b=document.createElement('button');b.textContent='Widerrufen';b.onclick=async()=>{if(confirm('Zugriff für '+d.id+' widerrufen?')){try{await manage('revoke',{id:d.id});await refresh()}catch(e){text('error',e.message)}}};a.append(b)}el('devices').append(a)}}catch(e){if(current===epoch||!token){text('error',e.message);text('status','Verbindung prüfen')}}}
-el('form').addEventListener('submit',async e=>{e.preventDefault();epoch++;token=el('token').value;el('token').value='';clearInterval(timer);await refresh();if(token)timer=setInterval(refresh,5000)});async function manage(action,body){const r=await fetch('/api/enrollment/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});if(!r.ok)throw Error('Verwaltung: HTTP '+r.status);return r.json()}
+el('form').addEventListener('submit',async e=>{e.preventDefault();epoch++;clearTimeout(oauthTimer);oauthRefresh=null;token=el('token').value;el('token').value='';clearInterval(timer);await refresh();if(token)timer=setInterval(refresh,5000)});async function manage(action,body){const r=await fetch('/api/enrollment/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});if(!r.ok)throw Error('Verwaltung: HTTP '+r.status);return r.json()}
 el('pairform').addEventListener('submit',async e=>{e.preventDefault();const current=epoch;try{const result=await manage('issue',{id:el('deviceid').value});if(current!==epoch)return;text('paircode','Einmalcode: '+result.code+'\nGültig bis: '+new Date(result.expiresAt).toLocaleTimeString())}catch(e){text('error',e.message)}});
 async function refreshTenants(current=epoch){
  const r=await fetch('/api/tenants',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
@@ -61,7 +61,26 @@ async function setupOAuth(){
  if(!response.ok)throw Error('OAuth-Token konnte nicht abgerufen werden');
  const data=await response.json();
  if(typeof data.access_token!=='string')throw Error('Ungültiges OAuth-Token');
- epoch++;token=data.access_token;clearInterval(timer);await refresh();if(token)timer=setInterval(refresh,5000);
+ function schedule(data,current){
+  clearTimeout(oauthTimer);
+  oauthRefresh=typeof data.refresh_token==='string'?data.refresh_token:oauthRefresh;
+  if(!oauthRefresh)return;
+  const seconds=Number(data.expires_in);
+  if(!Number.isFinite(seconds)||seconds<=0)return;
+  oauthTimer=setTimeout(async()=>{
+   if(current!==epoch||!oauthRefresh)return;
+   try{
+    const response=await fetch(issuer+'/protocol/openid-connect/token',{method:'POST',body:new URLSearchParams({grant_type:'refresh_token',client_id:cfg.clientId,refresh_token:oauthRefresh}),cache:'no-store'});
+    if(current!==epoch)return;
+    if(!response.ok)throw Error('OAuth-Sitzung abgelaufen');
+    const next=await response.json();
+    if(current!==epoch)return;
+    if(typeof next.access_token!=='string')throw Error('Ungültiges OAuth-Token');
+    token=next.access_token;schedule(next,current);
+   }catch(e){if(current===epoch){logout();text('error',e.message);}}
+  },Math.max(1000,(seconds-Math.min(60,seconds/2))*1000));
+ }
+ epoch++;token=data.access_token;schedule(data,epoch);clearInterval(timer);await refresh();if(token)timer=setInterval(refresh,5000);
 }
 setupOAuth().catch(e=>text('error',e.message));
 
