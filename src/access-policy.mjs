@@ -11,7 +11,7 @@ export function createAccessPolicy(raw,ownerSubject,rawTenants,rawServices){
     const data=JSON.parse(rawTenants);
     if(!Array.isArray(data)||data.length>64)throw Error('Invalid tenant policy');
     for(const entry of data){
-      if(!object(entry)||Object.keys(entry).some(k=>!['id','devices','members'].includes(k))||typeof entry.id!=='string'||!tenantId.test(entry.id)||tenants.has(entry.id)||!Array.isArray(entry.devices)||entry.devices.length<1||entry.devices.length>128||!Array.isArray(entry.members)||entry.members.length<1||entry.members.length>64)throw Error('Invalid tenant');
+      if(!object(entry)||Object.keys(entry).some(k=>!['id','devices','members'].includes(k))||typeof entry.id!=='string'||!tenantId.test(entry.id)||tenants.has(entry.id)||!Array.isArray(entry.devices)||entry.devices.length>128||!Array.isArray(entry.members)||entry.members.length<1||entry.members.length>64)throw Error('Invalid tenant');
       tenants.add(entry.id);
       const devices=new Set();
       for(const id of entry.devices){
