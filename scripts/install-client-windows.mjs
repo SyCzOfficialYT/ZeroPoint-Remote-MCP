@@ -7,7 +7,10 @@ const id=process.argv[2];
 if(process.platform!=='win32'||!DEVICE_ID.test(id||''))throw Error('Usage on Windows: node scripts/install-client-windows.mjs DEVICE_ID');
 const root=fileURLToPath(new URL('../',import.meta.url));
 const config=resolve('.env.agent.'+id);
-if(!existsSync(config))throw Error('Pair client first');
+const [base,mode]=process.argv.slice(3);
+if(base&&(!['portable','admin'].includes(mode)||!existsSync(resolve(base,'selected.json'))))throw Error('Prepared native installation required');
+if(!base&&!existsSync(config))throw Error('Pair client first');
+const agentArgs=base?[resolve(root,'scripts/native-update.mjs'),resolve(base),mode]:['--env-file='+config,resolve(root,'src/agent.mjs')];
 const ps=s=>"'"+s.replace(/'/g,"''")+"'";
 const arg=s=>'"'+s.replace(/"/g,'\\"')+'"';
 const command=[
@@ -15,7 +18,7 @@ const command=[
  '$name='+ps('ZeroPoint Client '+id),
  '$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name',
  'if(Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue){throw "Task already exists"}',
- '$action=New-ScheduledTaskAction -Execute '+ps(process.execPath)+' -Argument '+ps(arg('--env-file='+config)+' '+arg(resolve(root,'src/agent.mjs')))+' -WorkingDirectory '+ps(root),
+ '$action=New-ScheduledTaskAction -Execute '+ps(process.execPath)+' -Argument '+ps(agentArgs.map(arg).join(' '))+' -WorkingDirectory '+ps(root),
  '$trigger=New-ScheduledTaskTrigger -AtLogOn -User $user',
  '$principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited',
  '$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)',
