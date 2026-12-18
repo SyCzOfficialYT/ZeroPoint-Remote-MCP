@@ -76,7 +76,12 @@ async function authorize(req) {
   if (staticToken && equalSecret(token, staticToken)) return 'local-owner';
   const service=access.authenticateService(token);if(service)return service;
   if (!jwks || !token) return null;
-  return verifyAccessToken(token,jwks,{issuer,audience,subjects:access.subjects,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
+  const policy={issuer,audience,subjects:access.subjects,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE};
+  const actor=await verifyAccessToken(token,jwks,policy);
+  if(actor)return actor;
+  const path=new URL(req.url,'http://localhost').pathname;
+  if(env.ZP_DASHBOARD_CLIENT_ID&&(path==='/api/status'||path.startsWith('/api/enrollment/')))return verifyAccessToken(token,jwks,{...policy,clientId:env.ZP_DASHBOARD_CLIENT_ID});
+  return null;
 }
 function disconnect(id, device) {
   if (live.get(id) === device) {live.delete(id);lastSeen.set(id,new Date().toISOString());}
