@@ -1,11 +1,18 @@
 import {createInterface} from 'node:readline/promises';
 import {stdin,stdout} from 'node:process';
 import {spawnSync} from 'node:child_process';
-import {mkdirSync,appendFileSync} from 'node:fs';
+import {mkdirSync,appendFileSync,existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DEVICE_ID,secureUrl} from '../src/security.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
+const version=process.versions.node.split('.').map(Number);
+if(version[0]<22||(version[0]===22&&version[1]<12))throw Error('Node.js 22.12 or newer required');
+if(!existsSync(resolve(root,'node_modules/ws/package.json'))){
+ const npm=process.platform==='win32'?'npm.cmd':'npm';
+ const deps=spawnSync(npm,['ci','--omit=dev','--ignore-scripts'],{cwd:root,stdio:'inherit',shell:process.platform==='win32'});
+ if(deps.status!==0)throw Error('Dependency installation failed');
+}
 const rl=createInterface({input:stdin,output:stdout});
 let gateway,id,workspace;
 try{
