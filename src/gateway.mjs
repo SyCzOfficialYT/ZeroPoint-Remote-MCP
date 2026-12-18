@@ -254,8 +254,10 @@ const server = http.createServer(async (req,res) => {
         const id='dev-'+randomBytes(9).toString('hex');
         if(registered(id))return reply(res,409,{error:'device_unavailable'});
         try{
+          selfEnrollmentPending.set(id,{tenant,expires:Date.now()+300000});
+          try{saveSelfEnrollment();}catch(e){selfEnrollmentPending.delete(id);throw e;}
           access=tenantRegistry.assign(tenant,id);
-          try{const issued=enrollment.issue(id);selfEnrollmentPending.set(id,{tenant,expires:Date.parse(issued.expiresAt)});saveSelfEnrollment();return reply(res,201,issued);}
+          try{const issued=enrollment.issue(id);return reply(res,201,issued);}
           catch{
             const next=tenantRegistry.list();
             next.find(t=>t.id===tenant).devices=next.find(t=>t.id===tenant).devices.filter(d=>d!==id);
