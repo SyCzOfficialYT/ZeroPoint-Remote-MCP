@@ -14,6 +14,12 @@ function run(script,args){
 }
 run('install-universal.mjs',[target,'portable']);
 run('pair-native.mjs',[url.origin,id,target]);
-console.log('Installation and pairing complete.');
+if(process.platform==='linux'){
+ run('autostart-linux.mjs',[target,id]);
+}else{
+ const result=spawnSync('powershell.exe',['-NoProfile','-File',join(repo,'scripts','autostart-windows.ps1'),'-Directory',target,'-DeviceId',id],{stdio:'inherit'});
+ if(result.error||result.status!==0)throw Error('Windows autostart failed; pairing configuration retained');
+}
+console.log('Installation, pairing and autostart configured.');
 console.log('Start agent with:');
 console.log(JSON.stringify([process.execPath,'--env-file='+join(target,'.env'),join(target,'src','portable-agent.mjs')]));
