@@ -63,7 +63,7 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   for(let i=0;i<20;i++){tools=(await client.listTools()).tools;if(!tools.some(x=>x.name==='test__echo'))break;await sleep(100);}
   assert.ok(!tools.some(x=>x.name==='test__echo'));
   const manage=(action,body,token)=>fetch(base+'/api/enrollment/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
-  assert.equal((await manage('issue',{id:'managed'},clientToken)).status,401);
+  assert.equal((await manage('issue',{id:'managed'},clientToken)).status,403);
   assert.equal((await fetch(base+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+adminToken}})).status,401);
   const issued=await (await manage('issue',{id:'managed'},adminToken)).json();assert.ok(issued.code);
   const redeemed=await (await manage('redeem',{id:'managed',code:issued.code},'')).json();assert.ok(redeemed.token);
