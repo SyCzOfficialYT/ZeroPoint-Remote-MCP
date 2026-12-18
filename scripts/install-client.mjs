@@ -14,20 +14,39 @@ if(!existsSync(resolve(root,'node_modules/ws/package.json'))){
  if(deps.status!==0)throw Error('Dependency installation failed');
 }
 const rl=createInterface({input:stdin,output:stdout});
-let gateway,id,workspace,autostart=false;
+let gateway,id,workspace,autostart=false,mode,revision,policy,base;
 try{
  gateway=secureUrl((await rl.question('Gateway HTTPS URL: ')).trim(),'https:');
  if(gateway.pathname!=='/')throw Error('Use gateway origin only');
  id=(await rl.question('Device ID from administrator: ')).trim();
  if(!DEVICE_ID.test(id))throw Error('Invalid device ID');
+ mode=(await rl.question('Agent mode [workspace/native/admin]: ')).trim()||'workspace';
+ if(!['workspace','native','admin'].includes(mode))throw Error('Invalid mode');
+ if(mode!=='workspace'){
+  revision=(await rl.question('Reviewed full Git commit: ')).trim();
+  if(!/^[a-f0-9]{40}$/.test(revision))throw Error('Full commit required');
+  base=resolve((await rl.question('New private installation directory: ')).trim());
+  if(existsSync(base))throw Error('Installation directory already exists');
+  if(mode==='admin'){policy=(await rl.question('Local admin policy JSON (blank = viewer): ')).trim();if(policy)policy=resolve(policy);}
+ }else{
  workspace=resolve((await rl.question('Dedicated workspace [./zeropoint-workspace]: ')).trim()||'zeropoint-workspace');
  if(/[\r\n"]/.test(workspace))throw Error('Unsupported workspace path');
  if(['linux','win32'].includes(process.platform))autostart=/^(y|j|yes|ja)$/i.test((await rl.question('Start automatically at login? [y/N]: ')).trim());
+ }
 }finally{rl.close();}
-mkdirSync(workspace,{recursive:true,mode:0o700});
+if(mode==='workspace')mkdirSync(workspace,{recursive:true,mode:0o700});
 const pair=spawnSync(process.execPath,[resolve(root,'scripts/pair.mjs'),gateway.origin,id],{stdio:'inherit'});
 if(pair.status!==0)throw Error('Pairing failed');
 const config=resolve('.env.agent.'+id);
+if(mode!=='workspace'){
+ const nativeMode=mode==='admin'?'admin':'portable';
+ const args=[resolve(root,'scripts/bootstrap-native.mjs'),base,revision,nativeMode,config];
+ if(policy)args.push(policy);
+ const result=spawnSync(process.execPath,args,{stdio:'inherit'});
+ if(result.status!==0)throw Error('Paired, but native bootstrap failed');
+ const agent=spawnSync(process.execPath,[resolve(root,'scripts/native-update.mjs'),base,nativeMode],{stdio:'inherit'});
+ process.exit(agent.status??1);
+}
 appendFileSync(config,'ZP_PORTABLE_WORKSPACE="'+workspace+'"\n');
 if(autostart){
  const script=process.platform==='win32'?'install-client-windows.mjs':'install-client-service.mjs';
