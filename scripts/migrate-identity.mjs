@@ -31,6 +31,15 @@ export async function migrateIdentity({issuer,resource,token,apply=false,fetcher
  if(client){
   const management=(await request('/clients?clientId=realm-management')).find(c=>c.clientId==='realm-management');
   if(!management?.id||!client.id)throw Error('Missing client identifiers');
+  const scopeRoot='/clients/'+encodeURIComponent(client.id)+'/default-client-scopes';
+  const available=await request('/client-scopes');
+  const currentScopes=await request(scopeRoot);
+  for(const name of ['basic','roles']){
+   const required=available.find(s=>s.name===name);
+   if(!required?.id)throw Error('Missing realm client scope: '+name);
+   if(!currentScopes.some(s=>s.id===required.id)){if(apply)await request(scopeRoot+'/'+encodeURIComponent(required.id),'PUT');result.push({kind:'default-scope:'+name,status:apply?'created':'planned'});}
+   else result.push({kind:'default-scope:'+name,status:'existing'});
+  }
   const account=await request('/clients/'+encodeURIComponent(client.id)+'/service-account-user');
   const role=await request('/clients/'+encodeURIComponent(management.id)+'/roles/manage-users');
   if(!account.id||!role.id||role.name!=='manage-users')throw Error('Missing provisioning role');
