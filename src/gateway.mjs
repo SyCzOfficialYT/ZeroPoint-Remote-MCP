@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { Metrics } from './metrics.mjs';
 import { Enrollment } from './enrollment.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createRemoteJWKSet } from 'jose';
@@ -57,14 +58,22 @@ const statusOf=id=>{const d=live.get(id);return {id,online:!!d&&d.ws.readyState=
 const metrics = new Metrics(env.ZP_METRICS_FILE || null,()=>log('metrics_persistence_failed'));
 const stats = metrics.data;
 const deviceMetrics=new Map();
+const deviceMetricsDir=env.ZP_METRICS_FILE?env.ZP_METRICS_FILE+'.devices':null;
+if(deviceMetricsDir)mkdirSync(deviceMetricsDir,{recursive:true,mode:0o700});
+function resetDeviceMetrics(id){
+  if(!DEVICE_ID.test(id))throw Error('Invalid device ID');
+  if(deviceMetricsDir)rmSync(join(deviceMetricsDir,id+'.json'),{force:true});
+  deviceMetrics.delete(id);
+}
 function metricFor(id){
-  if(!deviceMetrics.has(id))deviceMetrics.set(id,new Metrics());
+  if(!deviceMetrics.has(id))deviceMetrics.set(id,new Metrics(deviceMetricsDir?join(deviceMetricsDir,id+'.json'):null,()=>log('device_metrics_persistence_failed',{device:id})));
   return deviceMetrics.get(id);
 }
 function visibleStats(actor){
   const total={calls:0,results:0,errors:0};
-  for(const [id,m] of deviceMetrics)if(registered(id)&&access.canSeeDevice(actor,id))
-    for(const k of Object.keys(total))total[k]+=m.data[k];
+  for(const {id} of deviceStatus())if(access.canSeeDevice(actor,id)){
+    const m=metricFor(id);for(const k of Object.keys(total))total[k]+=m.data[k];
+  }
   return total;
 }
 const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
@@ -224,6 +233,8 @@ const server = http.createServer(async (req,res) => {
         try{return reply(res,200,{...enrollment.issue(body.id),tenant});}catch{return reply(res,409,{error:'device_unavailable'});}
       }
       if(path==='/api/enrollment/revoke'){
+        if(typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+        if(enrollment.devices.has(body.id))resetDeviceMetrics(body.id);
         const removed=enrollment.revoke(body.id);
         const d=live.get(body.id);
         if(removed&&d){disconnect(body.id,d);d.ws.terminate();}
@@ -241,7 +252,7 @@ const server = http.createServer(async (req,res) => {
     if(path==='/api/status'){
       if(!isAdmin&&!access.canListDevices(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:visibleStats(actor),metricsPersistent:isAdmin&&!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:visibleStats(actor),metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
