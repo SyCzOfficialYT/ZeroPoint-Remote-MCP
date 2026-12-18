@@ -51,7 +51,7 @@ export function createAccessPolicy(raw,ownerSubject,rawTenants,rawServices){
   const isOwner=actor=>typeof actor==='string'&&(actor==='local-owner'||(!!ownerSubject&&actor===ownerSubject));
   const canSeeDevice=(actor,id)=>(isOwner(actor)&&!assigned.has(id))||members.get(actor)?.devices.has(id)===true;
   const readonly=d=>d?.annotations?.readOnlyHint===true&&d?.annotations?.destructiveHint===false;
-  return {isOwner,canSeeDevice,authenticateService,tenantForOperator:actor=>members.get(actor)?.role==='operator'?members.get(actor).tenant:null,canEnroll:(actor,id)=>members.get(actor)?.role==='operator'&&members.get(actor)?.devices.has(id)===true,subjects:[...(ownerSubject?[ownerSubject]:[]),...viewers.keys(),...members.keys()],
+  return {isOwner,canSeeDevice,sameDeviceTenant:(a,b)=>assigned.get(a)===assigned.get(b),authenticateService,tenantForOperator:actor=>members.get(actor)?.role==='operator'?members.get(actor).tenant:null,canEnroll:(actor,id)=>members.get(actor)?.role==='operator'&&members.get(actor)?.devices.has(id)===true,subjects:[...(ownerSubject?[ownerSubject]:[]),...viewers.keys(),...members.keys()],
     canListDevices:actor=>isOwner(actor)||members.has(actor),
     canCall(actor,full,descriptor){
       if(isOwner(actor))return full==='list_paired_devices'||full==='ping_device'||(typeof full==='string'&&fullName.test(full)&&!assigned.has(full.split('__')[0]));
