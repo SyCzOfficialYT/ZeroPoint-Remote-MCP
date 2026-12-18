@@ -169,11 +169,15 @@ function makeMcp(actor) {
 const server = http.createServer(async (req,res) => {
   try {
     const path = new URL(req.url,'http://localhost').pathname;
+    if(req.method==='GET'&&path==='/api/dashboard/oauth'){
+      if(!issuer||!env.ZP_DASHBOARD_CLIENT_ID)return reply(res,200,{enabled:false});
+      return reply(res,200,{enabled:true,issuer,clientId:env.ZP_DASHBOARD_CLIENT_ID});
+    }
     if (req.method === 'GET' && path === '/health') return reply(res,200,{status:'ok'});
     if (req.method === 'GET' && issuer && (path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource'))
       return reply(res,200,{resource,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']});
     if(req.method==='GET' && path==='/'){
-      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'"+(issuer&&env.ZP_DASHBOARD_CLIENT_ID?' '+new URL(issuer).origin:'')+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
     }
     if(path==='/api/tenants/devices'){
       if(!tenantRegistry)return reply(res,404,{error:'disabled'});
