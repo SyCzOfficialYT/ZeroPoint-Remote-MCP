@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createRemoteJWKSet } from 'jose';
 import { verifyAccessToken } from './oauth.mjs';
 import { createAccessPolicy } from './access-policy.mjs';
+import { TenantRegistry } from './tenant-registry.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -34,7 +35,8 @@ if (issuer) {
   if (!ownerSubject) throw new Error('ZP_OAUTH_OWNER_SUB must identify the authorized owner');
 }
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
-const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
+const tenantRegistry=env.ZP_TENANT_FILE?new TenantRegistry(env.ZP_TENANT_FILE,{ownerSubject,viewers:env.ZP_VIEWER_POLICY,services:env.ZP_SERVICE_POLICY,initial:env.ZP_TENANT_POLICY||'[]'}):null;
+let access=tenantRegistry?tenantRegistry.policy():createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
 if([staticToken,adminToken,...devices.values()].some(t=>access.authenticateService(t)))throw Error("Service credentials must be distinct");
 const scope = 'zeropoint:access';
 // Explicit host grouping, controlled only by the gateway operator. Never inferred from device names.
