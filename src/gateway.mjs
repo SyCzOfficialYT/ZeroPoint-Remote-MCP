@@ -161,6 +161,30 @@ const server = http.createServer(async (req,res) => {
     if(req.method==='GET' && path==='/'){
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
     }
+    if(path==='/api/tenants'){
+      if(!tenantStore)return reply(res,404,{error:'disabled'});
+      if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
+      if(!adminToken||!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      if(req.method==='GET')return reply(res,200,{tenants:tenantStore.list()});
+      if(req.method!=='PUT')return reply(res,405,{error:'method_not_allowed'});
+      let body;
+      try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
+      if(!body||!Array.isArray(body.tenants))return reply(res,400,{error:'invalid_tenants'});
+      // Do not assign existing owner devices or transfer enrolled devices between tenants.
+      const previous=new Map(tenantStore.list().flatMap(t=>t.devices.map(id=>[id,t.id])));
+      for(const t of body.tenants){
+        if(!t||!Array.isArray(t.devices))return reply(res,400,{error:'invalid_tenants'});
+        for(const id of t.devices){
+          if(registered(id)&&previous.get(id)!==t.id)return reply(res,409,{error:'registered_device_assignment'});
+        }
+      }
+      // Registered tenant devices must be revoked before removing their assignment.
+      for(const [id,tenant] of previous){
+        if(registered(id)&&!body.tenants.some(t=>t.id===tenant&&t.devices.includes(id)))return reply(res,409,{error:'revoke_device_first'});
+      }
+      try{const tenants=tenantStore.replace(body.tenants);log('tenant_policy_updated');return reply(res,200,{tenants});}
+      catch{return reply(res,400,{error:'tenant_policy_rejected'});}
+    }
     if(path.startsWith('/api/enrollment/')){
       if(!enrollment)return reply(res,404,{error:'disabled'});
       if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
