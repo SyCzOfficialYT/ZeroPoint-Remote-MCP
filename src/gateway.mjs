@@ -173,6 +173,19 @@ const server = http.createServer(async (req,res) => {
     if(req.method==='GET' && path==='/'){
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
     }
+    if(path==='/api/tenants/devices'){
+      if(!tenantRegistry)return reply(res,404,{error:'disabled'});
+      if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
+      if(!adminToken||!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,403,{error:'forbidden'});
+      if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
+      let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
+      if(!body||typeof body.tenant!=='string'||typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+      if(registered(body.id))return reply(res,409,{error:'device_already_registered'});
+      try{
+        access=tenantRegistry.assign(body.tenant,body.id);
+        return reply(res,201,{tenant:body.tenant,id:body.id});
+      }catch{return reply(res,409,{error:'invalid_or_duplicate_assignment'});}
+    }
     if(path==='/api/tenants'){
       if(!tenantRegistry)return reply(res,404,{error:'disabled'});
       if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
