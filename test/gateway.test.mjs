@@ -52,11 +52,12 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   const r=await client.callTool({name:'test__echo',arguments:{value:'verified'}});assert.equal(r.content[0].text,'verified');
   const scoped=new Client({name:'service-test',version:'1'});
   await scoped.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+serviceToken}}}));t.after(()=>scoped.close());
-  assert.deepEqual((await scoped.listTools()).tools.map(t=>t.name),['test__echo']);
+  assert.deepEqual((await scoped.listTools()).tools.map(t=>t.name).sort(),['echo','test__echo']);
   assert.equal((await scoped.callTool({name:'test__echo',arguments:{value:'service'}})).content[0].text,'service');
   assert.equal((await scoped.callTool({name:'list_paired_devices',arguments:{}})).isError,true);
   assert.equal((await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+serviceToken}})).status,403);
-  const snapshot=await status();assert.equal(snapshot.devices[0].online,true);assert.equal(snapshot.stats.calls,2);assert.equal(snapshot.monthlyQuota,null);
+  const alias=await client.callTool({name:'echo',arguments:{device_id:'test',arguments:{value:'universal'}}});assert.equal(alias.content[0].text,'universal');
+  const snapshot=await status();assert.equal(snapshot.devices[0].online,true);assert.equal(snapshot.stats.calls,3);assert.equal(snapshot.monthlyQuota,null);
   const denied=await client.callTool({name:'test__not_allowed',arguments:{}});assert.equal(denied.isError,true);
   socket.close();await once(socket,'close');
   for(let i=0;i<20;i++){tools=(await client.listTools()).tools;if(!tools.some(x=>x.name==='test__echo'))break;await sleep(100);}
@@ -98,7 +99,7 @@ test('host indicator wraps mapped device calls without broadening caller permiss
  const client=new Client({name:'scoped-visual-test',version:'1'});
  await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+service}}}));t.after(()=>client.close());
  for(let i=0;i<30;i++){if((await client.listTools()).tools.some(x=>x.name==='target__echo'))break;await sleep(100);}
- assert.deepEqual((await client.listTools()).tools.map(x=>x.name).sort(),['target__echo','target__probe_status']);
+ assert.deepEqual((await client.listTools()).tools.map(x=>x.name).sort(),['echo','probe_status','target__echo','target__probe_status']);
  assert.equal((await client.callTool({name:'desktop__visual_session_begin',arguments:{duration_ms:150000}})).isError,true);
  assert.deepEqual(events,[]);
  assert.equal((await client.callTool({name:'target__probe_status',arguments:{}})).isError,undefined);
