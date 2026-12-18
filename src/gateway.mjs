@@ -9,6 +9,7 @@ import { createRemoteJWKSet } from 'jose';
 import { verifyAccessToken } from './oauth.mjs';
 import { createAccessPolicy } from './access-policy.mjs';
 import { TenantRegistry } from './tenant-registry.mjs';
+import { KeycloakUsers } from './keycloak-users.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -36,6 +37,7 @@ if (issuer) {
 }
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
 const tenantRegistry=env.ZP_TENANT_FILE?new TenantRegistry(env.ZP_TENANT_FILE,{ownerSubject,viewers:env.ZP_VIEWER_POLICY,services:env.ZP_SERVICE_POLICY,initial:env.ZP_TENANT_POLICY||'[]'}):null;
+const provisioning=env.ZP_PROVISION_CLIENT_ID&&env.ZP_PROVISION_CLIENT_SECRET?new KeycloakUsers({issuer,clientId:env.ZP_PROVISION_CLIENT_ID,clientSecret:env.ZP_PROVISION_CLIENT_SECRET}):null;
 let access=tenantRegistry?tenantRegistry.policy():createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
 if([staticToken,adminToken,...devices.values()].some(t=>access.authenticateService(t)))throw Error("Service credentials must be distinct");
 const scope = 'zeropoint:access';
@@ -193,7 +195,13 @@ const server = http.createServer(async (req,res) => {
       if(req.method==='GET')return reply(res,200,{tenants:tenantRegistry.list()});
       if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
-      if(!body||typeof body.id!=='string'||typeof body.subject!=='string')return reply(res,400,{error:'invalid_tenant'});
+      if(!body||typeof body.id!=='string'||!/^[a-z][a-z0-9-]{0,47}$/.test(body.id))return reply(res,400,{error:'invalid_tenant'});
+      if(tenantRegistry.list().some(t=>t.id===body.id))return reply(res,409,{error:'duplicate_tenant'});
+      if(body.subject===undefined){
+        if(!provisioning)return reply(res,503,{error:'provisioning_disabled'});
+        try{const user=await provisioning.create(body.id);body.subject=user.subject;}catch{return reply(res,502,{error:'identity_provisioning_failed'});}
+      }
+      if(typeof body.subject!=='string')return reply(res,400,{error:'invalid_subject'});
       try{
         access=tenantRegistry.add({id:body.id,devices:[],members:[{subject:body.subject,role:'operator'}]});
         return reply(res,201,{id:body.id});
