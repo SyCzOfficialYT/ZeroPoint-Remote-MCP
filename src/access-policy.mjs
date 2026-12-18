@@ -49,12 +49,12 @@ export function createAccessPolicy(raw,ownerSubject,rawTenants,rawServices){
     return actor;
   }
   const isOwner=actor=>typeof actor==='string'&&(actor==='local-owner'||(!!ownerSubject&&actor===ownerSubject));
-  const canSeeDevice=(actor,id)=>isOwner(actor)||members.get(actor)?.devices.has(id)===true;
+  const canSeeDevice=(actor,id)=>(isOwner(actor)&&!assigned.has(id))||members.get(actor)?.devices.has(id)===true;
   const readonly=d=>d?.annotations?.readOnlyHint===true&&d?.annotations?.destructiveHint===false;
   return {isOwner,canSeeDevice,authenticateService,subjects:[...(ownerSubject?[ownerSubject]:[]),...viewers.keys(),...members.keys()],
     canListDevices:actor=>isOwner(actor)||members.has(actor),
     canCall(actor,full,descriptor){
-      if(isOwner(actor))return true;
+      if(isOwner(actor))return full==='list_paired_devices'||full==='ping_device'||(typeof full==='string'&&fullName.test(full)&&!assigned.has(full.split('__')[0]));
       const service=services.get(actor);
       if(service)return service.tools.has(full)&&!!descriptor&&(service.allowWrites||readonly(descriptor));
       const member=members.get(actor);
