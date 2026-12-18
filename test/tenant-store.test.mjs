@@ -16,6 +16,11 @@ test('tenant policy persists and rejects overlapping device assignments',t=>{
   assert.equal(store.policy.canSeeDevice('maurice-sub','maurice-pc'),true);
   assert.equal(store.policy.canSeeDevice('maurice-sub','h3x'),false);
   assert.equal(store.policy.canCall('maurice-sub','h3x__terminal_execute',{}),false);
+  assert.equal(store.policy.canSeeDevice('owner','maurice-pc'),false);
+  assert.equal(store.policy.canCall('owner','maurice-pc__terminal_execute',{}),false);
+  assert.equal(store.policy.canCall('local-owner','maurice-pc__terminal_execute',{}),false);
+  assert.equal(store.policy.canCall('owner','h3x__terminal_execute',{}),true);
+  assert.equal(store.policy.canCall('maurice-sub','maurice-pc__terminal_execute',{}),true);
   assert.throws(()=>store.replace([tenant,{id:'other',devices:['maurice-pc'],members:[{subject:'other-sub',role:'operator'}]}]));
   assert.deepEqual(store.list(),[tenant]);
   assert.deepEqual(new TenantStore(file,options).list(),[tenant]);
