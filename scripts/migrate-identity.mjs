@@ -26,6 +26,22 @@ export async function migrateIdentity({issuer,resource,token,apply=false,fetcher
    result.push({clientId:desired.clientId,status:apply?'created':'planned'});
   }
  }
+ const provisioning=await request('/clients?clientId=zeropoint-provisioning');
+ const client=provisioning.find(c=>c.clientId==='zeropoint-provisioning');
+ if(client){
+  const management=(await request('/clients?clientId=realm-management')).find(c=>c.clientId==='realm-management');
+  if(!management?.id||!client.id)throw Error('Missing client identifiers');
+  const account=await request('/clients/'+encodeURIComponent(client.id)+'/service-account-user');
+  const role=await request('/clients/'+encodeURIComponent(management.id)+'/roles/manage-users');
+  if(!account.id||!role.id||role.name!=='manage-users')throw Error('Missing provisioning role');
+  const mapping='/users/'+encodeURIComponent(account.id)+'/role-mappings/clients/'+encodeURIComponent(management.id);
+  const scope='/clients/'+encodeURIComponent(client.id)+'/scope-mappings/clients/'+encodeURIComponent(management.id);
+  for(const [kind,target] of [['service-role',mapping],['client-scope',scope]]){
+   const existing=await request(target);
+   if(!existing.some(r=>r.id===role.id)){if(apply)await request(target,'POST',[role]);result.push({kind,status:apply?'created':'planned'});}
+   else result.push({kind,status:'existing'});
+  }
+ }else if(!apply)result.push({kind:'provisioning-role-and-scope',status:'planned'});
  return result;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
