@@ -1,12 +1,13 @@
 param(
  [Parameter(Mandatory=$true)][string]$Directory,
- [Parameter(Mandatory=$true)][ValidatePattern('^dev-[a-f0-9]{18}$')][string]$DeviceId
+ [Parameter(Mandatory=$true)][ValidatePattern('^dev-[a-f0-9]{18}$')][string]$DeviceId,
+ [ValidateSet('portable','admin')][string]$Mode='portable'
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $Directory).Path
 $node=(Get-Command node.exe -ErrorAction Stop).Source
 $config=Join-Path $root '.env'
-$agent=Join-Path $root 'src\portable-agent.mjs'
+$agent=Join-Path $root ('src\'+$Mode+'-agent.mjs')
 foreach($p in @($config,$agent)){
  if(-not (Test-Path -LiteralPath $p -PathType Leaf)){throw "Missing file: $p"}
 }
