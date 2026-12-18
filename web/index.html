@@ -4,7 +4,7 @@
 :root{color-scheme:dark;font:15px system-ui,sans-serif;background:#0b1019;color:#edf2fa}*{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:clamp(20px,5vw,56px)}header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:clamp(28px,5vw,42px);letter-spacing:-.05em;margin:8px 0}h2{font-size:18px}p,.muted{color:#a7b3c7}small{color:#8e9bb0}section,article{background:#121c2a;border:1px solid #26354b;border-radius:16px;padding:20px;margin-top:18px}label{display:block;margin-bottom:8px}input,button{font:inherit;border:1px solid #3b506b;border-radius:10px;padding:12px;color:inherit;background:#0b1321}input{flex:1;min-width:0}button{background:#174a86;cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid #7ec3ff;outline-offset:3px}.form{display:flex;gap:10px;flex-wrap:wrap}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.metric{margin:0}.value{font-size:30px;font-weight:650;font-variant-numeric:tabular-nums;margin:8px 0}.device{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.online{color:#6ce3a2}.offline{color:#a7b3c7}.tag{border:1px solid #3b506b;border-radius:20px;padding:6px 12px}.error{color:#ffaaaa}footer{margin-top:24px;color:#a7b3c7;font-size:13px} [hidden]{display:none!important}
 </style></head><body><main>
 <header><div><small>ZEROPOINT / REMOTE MCP</small><h1>Device control center</h1><p>Shared gateway · Isolated infrastructure</p></div><span class="tag" id="status">Nicht verbunden</span></header>
-<section id="login"><h2>Gateway verbinden</h2><p>Melde dich mit deinem autorisierten Zugang an. Du siehst ausschließlich die für dich freigegebenen Geräte.</p><form id="form"><label for="token">OAuth-Zugriffstoken oder bestehender Schlüssel</label><div class="form"><input id="token" type="password" autocomplete="off" required><button>Verbinden</button></div></form></section>
+<section id="login"><h2>Gateway verbinden</h2><p>Melde dich mit deinem autorisierten Zugang an. Du siehst ausschließlich die für dich freigegebenen Geräte.</p><button id="oauthlogin" type="button" hidden>Mit ZeroPoint anmelden</button><form id="form"><label for="token">OAuth-Zugriffstoken oder bestehender Schlüssel</label><div class="form"><input id="token" type="password" autocomplete="off" required><button>Verbinden</button></div></form></section>
 <p id="error" class="error" role="alert"></p>
 <div id="content" hidden><div class="grid"><article class="metric"><small>Online / registriert</small><div class="value" id="online">–</div></article><article class="metric"><small>Werkzeuge online</small><div class="value" id="tools">–</div></article><article class="metric"><small>Erfasste Aufrufe</small><div class="value" id="calls">–</div></article><article class="metric"><small>Monatskontingent</small><div class="value">Keines</div></article></div><section><header><h2>Geräte</h2><div><button id="refresh">Aktualisieren</button> <button id="logout">Trennen</button></div></header><div id="devices"></div></section><section id="tenants" hidden><h2>Mandantenverwaltung</h2><form id="tenantform"><label for="tenantid">Mandantenname</label><div class="form"><input id="tenantid" required placeholder="maurice"><input id="subject" placeholder="Bestehende OAuth-ID (optional)"><button>Hinzufügen</button></div></form><pre id="tenantcredentials" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="clearcredentials" type="button">Zugangsdaten ausblenden</button><div id="tenantlist"></div></section><section id="manage" hidden><h2>Gerät koppeln</h2><p>Erzeuge einen einmaligen Code und übertrage ihn ausschließlich an dein eigenes Gerät. Fünf Minuten gültig.</p><form id="pairform"><label for="deviceid">Geräte-ID</label><div class="form"><input id="deviceid" pattern="[a-z][a-z0-9-]{0,23}" required><button>Code erzeugen</button></div></form><pre id="paircode" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></section><footer>Geräteverwaltung ist rollenabhängig. Zugangstoken bleiben ausschließlich im Arbeitsspeicher.</footer></div>
 </main><script>
@@ -34,4 +34,35 @@ el('tenantform').addEventListener('submit',async e=>{
 });
 el('clearcredentials').onclick=()=>text('tenantcredentials','');
 el('refresh').onclick=refresh;el('logout').onclick=logout;
+const b64url=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const random=()=>b64url(crypto.getRandomValues(new Uint8Array(32)));
+async function setupOAuth(){
+ const cfg=await fetch('/api/dashboard/oauth',{cache:'no-store'}).then(r=>r.json());
+ if(!cfg.enabled)return;
+ const issuer=cfg.issuer.replace(/\/$/,'');
+ const redirect=location.origin+location.pathname;
+ const params=new URLSearchParams(location.search);
+ el('oauthlogin').hidden=false;
+ el('oauthlogin').onclick=async()=>{
+  try{
+   const verifier=random(),state=random();
+   const challenge=b64url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
+   sessionStorage.setItem('zp.oauth.pending',JSON.stringify({verifier,state,redirect,created:Date.now()}));
+   location.assign(issuer+'/protocol/openid-connect/auth?'+new URLSearchParams({client_id:cfg.clientId,redirect_uri:redirect,response_type:'code',scope:'openid zeropoint:access',state,code_challenge:challenge,code_challenge_method:'S256'}));
+  }catch(e){text('error',e.message);}
+ };
+ if(!params.has('code')&&!params.has('error'))return;
+ const pending=JSON.parse(sessionStorage.getItem('zp.oauth.pending')||'null');
+ sessionStorage.removeItem('zp.oauth.pending');
+ history.replaceState(null,'',redirect);
+ if(!pending||pending.state!==params.get('state')||pending.redirect!==redirect||Date.now()-pending.created>600000)throw Error('Ungültige OAuth-Sitzung');
+ if(params.has('error'))throw Error('Anmeldung fehlgeschlagen');
+ const response=await fetch(issuer+'/protocol/openid-connect/token',{method:'POST',body:new URLSearchParams({grant_type:'authorization_code',client_id:cfg.clientId,redirect_uri:redirect,code:params.get('code'),code_verifier:pending.verifier}),cache:'no-store'});
+ if(!response.ok)throw Error('OAuth-Token konnte nicht abgerufen werden');
+ const data=await response.json();
+ if(typeof data.access_token!=='string')throw Error('Ungültiges OAuth-Token');
+ epoch++;token=data.access_token;clearInterval(timer);await refresh();if(token)timer=setInterval(refresh,5000);
+}
+setupOAuth().catch(e=>text('error',e.message));
+
 </script></body></html>
