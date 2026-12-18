@@ -110,6 +110,7 @@ async function invoke(id,name,args,actor){
   if(!d||d.ws.readyState!==WebSocket.OPEN||!d.tools.has(name))return errorResult('Device/tool unavailable; refresh tool list');
   const indicator=visualHosts.get(id);
   if(!indicator||passiveHostCalls.has(name))return relayCall(id,name,args,actor);
+  if(!access.canSeeDevice(actor,indicator))return errorResult('Host indicator not authorized');
   const started=await indicatorCall(indicator,'visual_session_begin',{duration_ms:150000});
   let lease;
   try{
