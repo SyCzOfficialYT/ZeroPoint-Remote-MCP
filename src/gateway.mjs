@@ -3,7 +3,7 @@ import http from 'node:http';
 import { Metrics } from './metrics.mjs';
 import { Enrollment } from './enrollment.mjs';
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createRemoteJWKSet } from 'jose';
 import { verifyAccessToken } from './oauth.mjs';
@@ -197,15 +197,32 @@ const server = http.createServer(async (req,res) => {
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
       if(!body||typeof body.id!=='string'||!/^[a-z][a-z0-9-]{0,47}$/.test(body.id))return reply(res,400,{error:'invalid_tenant'});
       if(tenantRegistry.list().some(t=>t.id===body.id))return reply(res,409,{error:'duplicate_tenant'});
-      if(body.subject===undefined){
-        if(!provisioning)return reply(res,503,{error:'provisioning_disabled'});
-        try{const user=await provisioning.create(body.id);body.subject=user.subject;}catch{return reply(res,502,{error:'identity_provisioning_failed'});}
-      }
-      if(typeof body.subject!=='string')return reply(res,400,{error:'invalid_subject'});
+      let created=null,added=false;
       try{
+        if(body.subject===undefined){
+          if(!provisioning)return reply(res,503,{error:'provisioning_disabled'});
+          created=await provisioning.create(body.id);
+          body.subject=created.subject;
+        }
+        if(typeof body.subject!=='string')return reply(res,400,{error:'invalid_subject'});
         access=tenantRegistry.add({id:body.id,devices:[],members:[{subject:body.subject,role:'operator'}]});
+        added=true;
+        if(created){
+          const temporaryPassword=randomBytes(24).toString('base64url');
+          await provisioning.activate(created.subject,temporaryPassword);
+          res.setHeader('Cache-Control','no-store');
+          return reply(res,201,{id:body.id,temporaryPassword});
+        }
         return reply(res,201,{id:body.id});
-      }catch{return reply(res,409,{error:'invalid_or_duplicate_tenant'});}
+      }catch{
+        if(created){
+          try{
+            if(added)access=tenantRegistry.replace(tenantRegistry.list().filter(t=>t.id!==body.id||!t.members.some(m=>m.subject===created.subject)));
+            await provisioning.remove(created.subject);
+          }catch{log('identity_rollback_failed',{tenant:body.id});return reply(res,500,{error:'identity_rollback_failed'});}
+        }
+        return reply(res,created?502:409,{error:created?'identity_activation_failed':'invalid_or_duplicate_tenant'});
+      }
     }
     if(path.startsWith('/api/enrollment/')){
       if(!enrollment)return reply(res,404,{error:'disabled'});
