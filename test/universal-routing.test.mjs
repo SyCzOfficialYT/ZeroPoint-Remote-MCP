@@ -18,3 +18,16 @@ test('cross-tenant and unknown actor dispatch rejected',()=>{
  assert.equal(resolveUniversalTool(live,access,'sycz-user','terminal_execute','maurice-pc'),null);
  assert.equal(resolveUniversalTool(live,access,'unknown','terminal_execute','sycz-pc'),null);
 });
+
+test('legacy owner cannot discover or invoke tenant devices',()=>{
+ for(const actor of ['owner','local-owner']){
+  assert.equal(universalCatalog(live,access,actor).size,0);
+  assert.equal(resolveUniversalTool(live,access,actor,'terminal_execute','maurice-pc'),null);
+  assert.equal(access.canSeeDevice(actor,'maurice-pc'),false);
+ }
+});
+test('legacy owner retains unassigned infrastructure',()=>{
+ const own=new Map([['legacy-pc',{tools:new Map([[tool.name,tool]])}]]);
+ assert.equal(resolveUniversalTool(own,access,'owner','terminal_execute','legacy-pc').id,'legacy-pc');
+ assert.equal(access.canSeeDevice('owner','legacy-pc'),true);
+});
