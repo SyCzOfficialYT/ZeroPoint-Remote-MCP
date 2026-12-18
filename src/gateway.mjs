@@ -56,6 +56,17 @@ const startedAt = Date.now();
 const statusOf=id=>{const d=live.get(id);return {id,online:!!d&&d.ws.readyState===WebSocket.OPEN,tools:d?.tools.size||0,lastSeen:lastSeen.get(id)||null};};
 const metrics = new Metrics(env.ZP_METRICS_FILE || null,()=>log('metrics_persistence_failed'));
 const stats = metrics.data;
+const deviceMetrics=new Map();
+function metricFor(id){
+  if(!deviceMetrics.has(id))deviceMetrics.set(id,new Metrics());
+  return deviceMetrics.get(id);
+}
+function visibleStats(actor){
+  const total={calls:0,results:0,errors:0};
+  for(const [id,m] of deviceMetrics)if(registered(id)&&access.canSeeDevice(actor,id))
+    for(const k of Object.keys(total))total[k]+=m.data[k];
+  return total;
+}
 const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
 function deviceStatus(){return [...devices.keys(),...(enrollment?.devices.keys()||[])].map(id=>({id,managed:!!enrollment?.devices.has(id),online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
 const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
@@ -83,7 +94,7 @@ function relayCall(id, name, args, actor, internal=false) {
       d.pending.delete(key); resolve(errorResult('Request timed out; execution may still be running. Inspect before retrying.'));
     }, 90000);
     d.pending.set(key, {resolve,timer,internal});
-    if(!internal)metrics.update('call');
+    if(!internal){metrics.update('call');metricFor(id).update('call');}
     log(internal?'visual_indicator_call':'tool_call',{actor,device:id,tool:name,request:key});
     try {
       const frame = JSON.stringify({type:'call',id:key,name,args});
@@ -230,7 +241,7 @@ const server = http.createServer(async (req,res) => {
     if(path==='/api/status'){
       if(!isAdmin&&!access.canListDevices(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:{calls:null},metricsPersistent:isAdmin&&!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:visibleStats(actor),metricsPersistent:isAdmin&&!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
@@ -269,7 +280,7 @@ server.on('upgrade',(req,socket,head)=>{
           const p=d.pending.get(f.id);if(!p)return;
           d.pending.delete(f.id);clearTimeout(p.timer);
           p.resolve(f.result && Array.isArray(f.result.content) ? f.result : errorResult('Invalid device response'));
-          if(!p.internal)metrics.update(f.result?.isError||!Array.isArray(f.result?.content)?'error':'success');lastSeen.set(id,new Date().toISOString());
+          if(!p.internal){const outcome=f.result?.isError||!Array.isArray(f.result?.content)?'error':'success';metrics.update(outcome);metricFor(id).update(outcome);}lastSeen.set(id,new Date().toISOString());
           log('tool_result',{device:id,request:f.id,error:!!f.result?.isError});
         } else ws.close(1008,'Invalid message');
       } catch {ws.close(1008,'Invalid frame');}
