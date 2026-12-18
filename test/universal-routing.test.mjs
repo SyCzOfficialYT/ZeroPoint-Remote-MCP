@@ -31,3 +31,12 @@ test('legacy owner retains unassigned infrastructure',()=>{
  assert.equal(resolveUniversalTool(own,access,'owner','terminal_execute','legacy-pc').id,'legacy-pc');
  assert.equal(access.canSeeDevice('owner','legacy-pc'),true);
 });
+
+test('enrollment is limited to assigned operator devices',()=>{
+ assert.equal(access.canEnroll('maurice-user','maurice-pc'),true);
+ assert.equal(access.canEnroll('maurice-user','sycz-pc'),false);
+ assert.equal(access.canEnroll('unknown','maurice-pc'),false);
+ assert.equal(access.canEnroll('maurice-user','new-pc'),false);
+ const viewer=createAccessPolicy(null,'owner',JSON.stringify([{id:'maurice',devices:['maurice-pc'],members:[{subject:'viewer',role:'viewer'}]}]));
+ assert.equal(viewer.canEnroll('viewer','maurice-pc'),false);
+});
