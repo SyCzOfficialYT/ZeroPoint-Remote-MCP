@@ -1,12 +1,15 @@
 import http from 'node:http';
 import { Metrics } from './metrics.mjs';
 import { Enrollment } from './enrollment.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createRemoteJWKSet } from 'jose';
 import { verifyAccessToken } from './oauth.mjs';
 import { createAccessPolicy } from './access-policy.mjs';
+import { createIdentityProvisioner } from './identity-provisioner.mjs';
+import { TenantStore } from './tenant-store.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -33,7 +36,10 @@ if (issuer) {
   if (!ownerSubject) throw new Error('ZP_OAUTH_OWNER_SUB must identify the authorized owner');
 }
 if (!staticToken && !issuer) throw new Error('Configure client authentication');
-const access=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
+const identityProvisioner=env.ZP_IDENTITY_CLIENT_SECRET?createIdentityProvisioner({origin:env.ZP_IDENTITY_ORIGIN,realm:env.ZP_IDENTITY_REALM,clientId:env.ZP_IDENTITY_CLIENT_ID,clientSecret:env.ZP_IDENTITY_CLIENT_SECRET}):null;
+const tenantStore=env.ZP_TENANT_FILE ? new TenantStore(env.ZP_TENANT_FILE,{ownerSubject,viewers:env.ZP_VIEWER_POLICY,services:env.ZP_SERVICE_POLICY,initial:env.ZP_TENANT_POLICY||'[]'}) : null;
+const staticAccess=createAccessPolicy(env.ZP_VIEWER_POLICY,ownerSubject,env.ZP_TENANT_POLICY,env.ZP_SERVICE_POLICY);
+const access=new Proxy({}, {get(_target,key){return (tenantStore?.policy||staticAccess)[key];}});
 if([staticToken,adminToken,...devices.values()].some(t=>access.authenticateService(t)))throw Error("Service credentials must be distinct");
 const scope = 'zeropoint:access';
 // Explicit host grouping, controlled only by the gateway operator. Never inferred from device names.
@@ -53,6 +59,25 @@ const startedAt = Date.now();
 const statusOf=id=>{const d=live.get(id);return {id,online:!!d&&d.ws.readyState===WebSocket.OPEN,tools:d?.tools.size||0,lastSeen:lastSeen.get(id)||null};};
 const metrics = new Metrics(env.ZP_METRICS_FILE || null,()=>log('metrics_persistence_failed'));
 const stats = metrics.data;
+const deviceMetrics=new Map();
+const deviceMetricsDir=env.ZP_METRICS_FILE?env.ZP_METRICS_FILE+'.devices':null;
+if(deviceMetricsDir)mkdirSync(deviceMetricsDir,{recursive:true,mode:0o700});
+function resetDeviceMetrics(id){
+  if(!DEVICE_ID.test(id))throw Error('Invalid device ID');
+  if(deviceMetricsDir)rmSync(join(deviceMetricsDir,id+'.json'),{force:true});
+  deviceMetrics.delete(id);
+}
+function metricFor(id){
+  if(!deviceMetrics.has(id))deviceMetrics.set(id,new Metrics(deviceMetricsDir?join(deviceMetricsDir,id+'.json'):null,()=>log('device_metrics_persistence_failed',{device:id})));
+  return deviceMetrics.get(id);
+}
+function visibleStats(actor){
+  const total={calls:0,results:0,errors:0};
+  for(const {id} of deviceStatus())if(access.canSeeDevice(actor,id)){
+    const m=metricFor(id);for(const k of Object.keys(total))total[k]+=m.data[k];
+  }
+  return total;
+}
 const dashboard = readFileSync(new URL('../web/index.html',import.meta.url));
 function deviceStatus(){return [...devices.keys(),...(enrollment?.devices.keys()||[])].map(id=>({id,managed:!!enrollment?.devices.has(id),online:live.has(id),tools:live.get(id)?.tools.size||0,pending:live.get(id)?.pending.size||0,lastSeen:lastSeen.get(id)||null}));}
 const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
@@ -80,7 +105,7 @@ function relayCall(id, name, args, actor, internal=false) {
       d.pending.delete(key); resolve(errorResult('Request timed out; execution may still be running. Inspect before retrying.'));
     }, 90000);
     d.pending.set(key, {resolve,timer,internal});
-    if(!internal)metrics.update('call');
+    if(!internal){metrics.update('call');metricFor(id).update('call');}
     log(internal?'visual_indicator_call':'tool_call',{actor,device:id,tool:name,request:key});
     try {
       const frame = JSON.stringify({type:'call',id:key,name,args});
@@ -158,6 +183,74 @@ const server = http.createServer(async (req,res) => {
     if(req.method==='GET' && path==='/'){
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
     }
+    if(path==='/api/identity/activate'){
+      if(!identityProvisioner||!tenantStore)return reply(res,404,{error:'disabled'});
+      if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
+      if(!adminToken||!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
+      let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
+      if(typeof body?.subject!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(body.subject)||typeof body.password!=='string'||body.password.length<16||body.password.length>128)return reply(res,400,{error:'invalid_activation'});
+      const tenant=tenantStore.list().find(t=>t.id===body.tenant&&t.members.some(m=>m.subject===body.subject));
+      if(!tenant)return reply(res,409,{error:'tenant_assignment_required'});
+      try{const user=await identityProvisioner.activate(body.subject,body.password);log('tenant_identity_activated');return reply(res,200,{user});}
+      catch{return reply(res,502,{error:'activation_failed_or_uncertain'});}
+    }
+    if(path==='/api/identity/users'){
+      if(!identityProvisioner||!tenantStore)return reply(res,404,{error:'disabled'});
+      if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
+      if(!adminToken||!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
+      let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
+      if(typeof body?.username!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$/.test(body.username))return reply(res,400,{error:'invalid_username'});
+      const automatic=body.tenant!==undefined||body.device!==undefined;
+      const available=()=>!registered(body.device)&&!tenantStore.list().some(t=>t.id===body.tenant||t.devices.includes(body.device));
+      if(automatic&&(!/^[a-z][a-z0-9-]{0,47}$/.test(body.tenant||'')||!DEVICE_ID.test(body.device||'')||!available()))return reply(res,409,{error:'invalid_or_unavailable_assignment'});
+      try{
+        const user=await identityProvisioner.create(body.username);
+        log('identity_created_disabled');
+        if(!automatic)return reply(res,201,{user});
+        if(!available())return reply(res,409,{error:'assignment_changed',user});
+        try{
+          const tenant={id:body.tenant,devices:[body.device],members:[{subject:user.subject,role:'operator'}]};
+          tenantStore.replace([...tenantStore.list(),tenant]);
+          if(enrollment)for(const [key,p] of enrollment.pending)if(p.id===body.device)enrollment.pending.delete(key);
+          return reply(res,201,{user,tenant});
+        }catch{return reply(res,409,{error:'assignment_failed',user});}
+      }
+      catch{return reply(res,502,{error:'identity_creation_failed_or_uncertain'});}
+    }
+    if(path==='/api/tenants'){
+      if(!tenantStore)return reply(res,404,{error:'disabled'});
+      if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
+      if(!adminToken||!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      if(req.method==='GET')return reply(res,200,{tenants:tenantStore.list()});
+      if(req.method!=='PUT')return reply(res,405,{error:'method_not_allowed'});
+      let body;
+      try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
+      if(!body||!Array.isArray(body.tenants))return reply(res,400,{error:'invalid_tenants'});
+      // Do not assign existing owner devices or transfer enrolled devices between tenants.
+      const previous=new Map(tenantStore.list().flatMap(t=>t.devices.map(id=>[id,t.id])));
+      for(const t of body.tenants){
+        if(!t||!Array.isArray(t.devices))return reply(res,400,{error:'invalid_tenants'});
+        for(const id of t.devices){
+          if(registered(id)&&previous.get(id)!==t.id)return reply(res,409,{error:'registered_device_assignment'});
+        }
+      }
+      // Registered tenant devices must be revoked before removing their assignment.
+      for(const [id,tenant] of previous){
+        if(registered(id)&&!body.tenants.some(t=>t.id===tenant&&t.devices.includes(id)))return reply(res,409,{error:'revoke_device_first'});
+      }
+      try{
+        const tenants=tenantStore.replace(body.tenants);
+        const next=new Map(tenants.flatMap(t=>t.devices.map(id=>[id,t.id])));
+        // Invalidate pending enrollment codes when device ownership changes.
+        if(enrollment)for(const [key,p] of enrollment.pending){
+          if(previous.get(p.id)!==next.get(p.id))enrollment.pending.delete(key);
+        }
+        log('tenant_policy_updated');return reply(res,200,{tenants});
+      }
+      catch{return reply(res,400,{error:'tenant_policy_rejected'});}
+    }
     if(path.startsWith('/api/enrollment/')){
       if(!enrollment)return reply(res,404,{error:'disabled'});
       if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
@@ -173,9 +266,13 @@ const server = http.createServer(async (req,res) => {
         return reply(res,200,result);
       }
       if(path==='/api/enrollment/issue'){
-        try{return reply(res,200,enrollment.issue(body.id));}catch{return reply(res,409,{error:'device_unavailable'});}
+        const tenant=tenantStore?.list().find(t=>t.devices.includes(body.id))?.id??null;
+        if((body.tenant??null)!==tenant)return reply(res,409,{error:'tenant_assignment_mismatch'});
+        try{return reply(res,200,{...enrollment.issue(body.id),tenant});}catch{return reply(res,409,{error:'device_unavailable'});}
       }
       if(path==='/api/enrollment/revoke'){
+        if(typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
+        if(enrollment.devices.has(body.id))resetDeviceMetrics(body.id);
         const removed=enrollment.revoke(body.id);
         const d=live.get(body.id);
         if(removed&&d){disconnect(body.id,d);d.ws.terminate();}
@@ -191,9 +288,9 @@ const server = http.createServer(async (req,res) => {
     const actor = path==='/api/status'&&isAdmin?'owner-admin':await authorize(req);
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
-      if(!isAdmin&&!access.isOwner(actor))return reply(res,403,{error:'forbidden'});
+      if(!isAdmin&&!access.canListDevices(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:deviceStatus(),stats,metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
+      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:visibleStats(actor),metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
@@ -232,7 +329,7 @@ server.on('upgrade',(req,socket,head)=>{
           const p=d.pending.get(f.id);if(!p)return;
           d.pending.delete(f.id);clearTimeout(p.timer);
           p.resolve(f.result && Array.isArray(f.result.content) ? f.result : errorResult('Invalid device response'));
-          if(!p.internal)metrics.update(f.result?.isError||!Array.isArray(f.result?.content)?'error':'success');lastSeen.set(id,new Date().toISOString());
+          if(!p.internal){const outcome=f.result?.isError||!Array.isArray(f.result?.content)?'error':'success';metrics.update(outcome);metricFor(id).update(outcome);}lastSeen.set(id,new Date().toISOString());
           log('tool_result',{device:id,request:f.id,error:!!f.result?.isError});
         } else ws.close(1008,'Invalid message');
       } catch {ws.close(1008,'Invalid frame');}

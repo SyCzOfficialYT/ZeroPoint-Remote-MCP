@@ -5,6 +5,7 @@ services:
     environment:
       ZP_BIND: 0.0.0.0
       ZP_PORT: "8787"
+      ZP_TENANT_FILE: /app/state/tenants.json
     ports:
       - "127.0.0.1:8787:8787"
     volumes:

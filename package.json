@@ -10,7 +10,7 @@
     "gateway": "node src/gateway.mjs",
     "agent": "node src/agent.mjs",
     "test": "node --test",
-    "check": "node --check src/gateway.mjs && node --check src/agent.mjs && node --check src/security.mjs && node --check scripts/enroll.mjs && node --check src/enrollment.mjs && node --check scripts/pair.mjs && node --check src/oauth.mjs && node --check scripts/identity-config.mjs && node --check src/metrics.mjs && node --check scripts/setup-gateway.mjs && node --check scripts/check-gateway.mjs && node --check scripts/ci-keycloak.mjs"
+    "check": "node --check src/gateway.mjs && node --check src/agent.mjs && node --check src/security.mjs && node --check scripts/enroll.mjs && node --check src/enrollment.mjs && node --check scripts/pair.mjs && node --check src/oauth.mjs && node --check scripts/identity-config.mjs && node --check src/metrics.mjs && node --check scripts/setup-gateway.mjs && node --check scripts/check-gateway.mjs && node --check scripts/ci-keycloak.mjs && node --check src/tenant-store.mjs && node --check src/identity-provisioner.mjs && node --check scripts/install-client.mjs && node --check scripts/install-client-service.mjs && node --check scripts/install-client-windows.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
