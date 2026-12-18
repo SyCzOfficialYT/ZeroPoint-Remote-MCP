@@ -14,20 +14,28 @@ if(!existsSync(resolve(root,'node_modules/ws/package.json'))){
  if(deps.status!==0)throw Error('Dependency installation failed');
 }
 const rl=createInterface({input:stdin,output:stdout});
-let gateway,id,workspace;
+let gateway,id,workspace,autostart=false;
 try{
  gateway=secureUrl((await rl.question('Gateway HTTPS URL: ')).trim(),'https:');
  if(gateway.pathname!=='/')throw Error('Use gateway origin only');
  id=(await rl.question('Device ID from administrator: ')).trim();
  if(!DEVICE_ID.test(id))throw Error('Invalid device ID');
  workspace=resolve((await rl.question('Dedicated workspace [./zeropoint-workspace]: ')).trim()||'zeropoint-workspace');
- if(/[\r\n"\\]/.test(workspace))throw Error('Unsupported workspace path');
+ if(/[\r\n"]/.test(workspace))throw Error('Unsupported workspace path');
+ if(['linux','win32'].includes(process.platform))autostart=/^(y|j|yes|ja)$/i.test((await rl.question('Start automatically at login? [y/N]: ')).trim());
 }finally{rl.close();}
 mkdirSync(workspace,{recursive:true,mode:0o700});
 const pair=spawnSync(process.execPath,[resolve(root,'scripts/pair.mjs'),gateway.origin,id],{stdio:'inherit'});
 if(pair.status!==0)throw Error('Pairing failed');
 const config=resolve('.env.agent.'+id);
 appendFileSync(config,'ZP_PORTABLE_WORKSPACE="'+workspace+'"\n');
+if(autostart){
+ const script=process.platform==='win32'?'install-client-windows.mjs':'install-client-service.mjs';
+ const service=spawnSync(process.execPath,[resolve(root,'scripts',script),id],{stdio:'inherit'});
+ if(service.status!==0)throw Error('Paired successfully, but autostart setup failed');
+ console.log('Client paired and automatic start configured.');
+ process.exit(0);
+}
 console.log('Client paired. Starting read-only workspace agent. Ctrl+C stops it.');
 const agent=spawnSync(process.execPath,['--env-file='+config,resolve(root,'src/agent.mjs')],{stdio:'inherit',cwd:root});
 process.exitCode=agent.status??1;
