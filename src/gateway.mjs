@@ -182,7 +182,15 @@ const server = http.createServer(async (req,res) => {
       for(const [id,tenant] of previous){
         if(registered(id)&&!body.tenants.some(t=>t.id===tenant&&t.devices.includes(id)))return reply(res,409,{error:'revoke_device_first'});
       }
-      try{const tenants=tenantStore.replace(body.tenants);log('tenant_policy_updated');return reply(res,200,{tenants});}
+      try{
+        const tenants=tenantStore.replace(body.tenants);
+        const next=new Map(tenants.flatMap(t=>t.devices.map(id=>[id,t.id])));
+        // Invalidate pending enrollment codes when device ownership changes.
+        if(enrollment)for(const [key,p] of enrollment.pending){
+          if(previous.get(p.id)!==next.get(p.id))enrollment.pending.delete(key);
+        }
+        log('tenant_policy_updated');return reply(res,200,{tenants});
+      }
       catch{return reply(res,400,{error:'tenant_policy_rejected'});}
     }
     if(path.startsWith('/api/enrollment/')){
@@ -200,7 +208,9 @@ const server = http.createServer(async (req,res) => {
         return reply(res,200,result);
       }
       if(path==='/api/enrollment/issue'){
-        try{return reply(res,200,enrollment.issue(body.id));}catch{return reply(res,409,{error:'device_unavailable'});}
+        const tenant=tenantStore?.list().find(t=>t.devices.includes(body.id))?.id??null;
+        if((body.tenant??null)!==tenant)return reply(res,409,{error:'tenant_assignment_mismatch'});
+        try{return reply(res,200,{...enrollment.issue(body.id),tenant});}catch{return reply(res,409,{error:'device_unavailable'});}
       }
       if(path==='/api/enrollment/revoke'){
         const removed=enrollment.revoke(body.id);
