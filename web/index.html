@@ -21,7 +21,12 @@ async function refreshTenants(current=epoch){
  if(!r.ok)return;
  const data=await r.json();if(current!==epoch)return;
  el('tenantlist').replaceChildren();
- for(const t of data.tenants){const a=document.createElement('article');a.textContent=t.id+' · '+t.devices.length+' Geräte';el('tenantlist').append(a);}
+ for(const t of data.tenants){const a=document.createElement('article');const label=document.createElement('p');label.textContent=t.id+' · '+t.devices.length+' Geräte';a.append(label);
+ const form=document.createElement('form');form.className='form';
+ const input=document.createElement('input');input.required=true;input.placeholder='Neue Geräte-ID';input.pattern='[a-z][a-z0-9-]{0,23}';input.setAttribute('aria-label','Geräte-ID für '+t.id);
+ const button=document.createElement('button');button.textContent='Gerät zuweisen';form.append(input,button);
+ form.onsubmit=async e=>{e.preventDefault();const current=epoch;try{const r=await fetch('/api/tenants/devices',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({tenant:t.id,id:input.value})});if(current!==epoch)return;if(!r.ok)throw Error('Gerätezuweisung: HTTP '+r.status);await refreshTenants(current);}catch(e){if(current===epoch)text('error',e.message);}};
+ a.append(form);el('tenantlist').append(a);}
 }
 el('tenantform').addEventListener('submit',async e=>{
  e.preventDefault();const current=epoch;
