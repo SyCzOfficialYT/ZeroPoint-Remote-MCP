@@ -181,6 +181,20 @@ if [[ -e "$unit" || -L "$unit" ]]; then
 else
   (set -o noclobber; cat "$tmp" > "$unit")
 fi
+# Register desktop-session synchronization without replacing existing files.
+sync_dir="$HOME/.local/bin"
+autostart_dir="$HOME/.config/autostart"
+mkdir -p "$sync_dir" "$autostart_dir"
+[[ ! -L "$sync_dir" && ! -L "$autostart_dir" ]]
+sync="$sync_dir/zeropoint-session-sync"
+entry="$autostart_dir/zeropoint-session-sync.desktop"
+if [[ ! -e "$sync" && ! -L "$sync" ]]; then
+  (set -o noclobber; cat "$repo/scripts/zeropoint-session-sync.sh" > "$sync")
+  chmod 700 "$sync"
+fi
+if [[ ! -e "$entry" && ! -L "$entry" ]]; then
+  (set -o noclobber; printf '[Desktop Entry]\nType=Application\nName=ZeroPoint Session Sync\nExec=%s\nTerminal=false\n' "$sync" > "$entry")
+fi
 systemctl --user daemon-reload
 loginctl enable-linger "$(id -un)"
 systemctl --user enable --now zeropoint-native-admin.service
