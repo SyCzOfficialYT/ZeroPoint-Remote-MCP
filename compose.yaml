@@ -1,6 +1,9 @@
 services:
   gateway:
-    build: .
+    build:
+      context: .
+      args:
+        ZP_BUILD_REVISION: ${ZP_BUILD_REVISION:-unknown}
     env_file: .env
     environment:
       ZP_BIND: 0.0.0.0
