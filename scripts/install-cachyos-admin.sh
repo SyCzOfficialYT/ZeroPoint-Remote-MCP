@@ -167,7 +167,7 @@ After=network.target
 Type=simple
 ExecStart=$node_bin $checkout/scripts/run-selected-admin.mjs $pointer $state
 WorkingDirectory=$checkout
-Restart=on-failure
+Restart=always
 RestartSec=5
 TimeoutStopSec=30
 UMask=0077
@@ -182,6 +182,7 @@ else
   (set -o noclobber; cat "$tmp" > "$unit")
 fi
 systemctl --user daemon-reload
+loginctl enable-linger "$(id -un)"
 systemctl --user enable --now zeropoint-native-admin.service
 sleep 2
 systemctl --user is-active zeropoint-native-admin.service
