@@ -43,7 +43,9 @@ jobs:
       - name: Build and verify local container
         shell: bash
         run: |
-          docker build -t zeropoint-ci .
+          export ZP_BUILD_REVISION=$GITHUB_SHA
+          docker build --build-arg ZP_BUILD_REVISION -t zeropoint-ci .
+          test "$(docker image inspect zeropoint-ci --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
           TOKEN=$(openssl rand -hex 32)
           DEVICE=$(openssl rand -hex 32)
           printf 'ZP_PUBLIC_URL=https://ci.example.com\nZP_CLIENT_TOKEN=%s\nZP_DEVICES={"test":"%s"}\n' "$TOKEN" "$DEVICE" > .env

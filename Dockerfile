@@ -1,4 +1,6 @@
 FROM node:24-bookworm-slim
+ARG ZP_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.revision=${ZP_BUILD_REVISION}
 WORKDIR /app
 COPY --chown=node:node gateway/package.json gateway/package-lock.json ./
 # The relay never executes device tools. Install only gateway dependencies.
