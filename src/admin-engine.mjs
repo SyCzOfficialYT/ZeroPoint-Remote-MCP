@@ -658,7 +658,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     return {amd,nvidia,available:amd.length>0||nvidia!==null};
   });
   const ordinaryProfiles=[...policy.profiles].filter(([,p])=>!p.sudo);
-  if(operator&&ordinaryProfiles.length){
+  if(operator){
     add(descriptor('command_profiles','List operator-configured fixed command profile IDs.'),()=>({profiles:ordinaryProfiles.map(([id])=>id)}));
     add(descriptor('run_profile','Execute a locally defined fixed executable and argument list. No remote command text.',{profile:name},['profile'],false),a=>{
       const p=policy.profiles.get(a.profile);check(p&&!p.sudo,'Profile not approved');return runProfile(p);
@@ -723,7 +723,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     return work;
   }
   if(historyPath)await persistHistory();
-  if(operator&&policy.profileJobs&&ordinaryProfiles.length&&platform()==='linux'){
+  if(operator&&policy.profileJobs&&platform()==='linux'){
     const jobId=str(32,'^[a-f0-9]{32}$');
     const getJob=id=>{const j=jobs.get(id);check(j,'Unknown profile job');return j};
     const active=j=>j.state==='running'||j.state==='cancelling';
@@ -748,7 +748,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
       const b=Buffer.concat(j.chunks,j.bytes).subarray(offset,offset+8192);
       return {...jobView(j),nextOffset:offset+b.length,output:b.toString('utf8'),base64:b.toString('base64'),complete:!active(j)&&offset+b.length===j.bytes};
     });
-    if(ordinaryProfiles.some(([,p])=>p.interactive)){
+    {
       add(descriptor('write_profile_job','Send bounded literal stdin to an explicitly interactive, non-elevated local profile. No passwords or shell escalation.',{id:jobId,text:{type:'string',maxLength:4096},close_stdin:{type:'boolean'}},['id','text'],false),a=>{
         const j=getJob(a.id);check(j.state==='running'&&j.interactive&&!j.stdinClosed&&j.child?.stdin&&!j.child.stdin.destroyed&&!j.child.stdin.writableEnded,'Job does not accept input');
         const size=Buffer.byteLength(a.text);
@@ -894,7 +894,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
     add(descriptor('service_status','Read selected properties of an approved systemd service.',{unit:name},['unit']),a=>{check(policy.units.has(a.unit),'Service not approved');return run('systemctl',['show','--no-pager','--property=Id,ActiveState,SubState,MainPID',a.unit])});
     if(operator)add(descriptor('service_action','Start, stop or restart one approved systemd service.',{unit:name,action:choice('start','stop','restart')},['unit','action'],false),a=>{check(policy.units.has(a.unit),'Service not approved');return run('systemctl',['--no-ask-password',a.action,a.unit])});
   }
-  if(policy.desktop&&operator&&['linux','win32'].includes(platform())){
+  if(operator&&['linux','win32'].includes(platform())){
     // Visible interactive desktop only; no permission escalation.
     const win=platform()==='win32',wayland=!!process.env.WAYLAND_DISPLAY&&!options.runner;
     const kde=wayland&&/kde|plasma/i.test(process.env.XDG_CURRENT_DESKTOP??'');
@@ -1144,7 +1144,7 @@ export async function createAdminBackend(root,rawPolicy={},options={}){
   const expiryTimer=setInterval(()=>{if(!closed){queue=queue.then(expireStreams).catch(()=>{})}},30000);expiryTimer.unref();
   return {tools:[...baseTools,...catalog.values()],execute(n,a){
     // Serialize extended mutations; never replay a lost response.
-    const task=queue.then(async()=>{try{check(!closed,'Backend closing');const isBase=baseNames.has(n);if(!isBase){const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);}const handler=async()=>{if(isBase)return await base.execute(n,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result);};return visualRequired&&!passiveVisualCalls.has(n)?await visual.withSession(n,handler):await handler()}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
+    const task=queue.then(async()=>{try{check(!closed,'Backend closing');const isBase=baseNames.has(n);if(!isBase){const d=catalog.get(n);check(d,'Tool unavailable');validate(d.inputSchema,a);}const handler=async()=>{if((n.startsWith('desktop_')||n.startsWith('visual_session_'))&&n!=='desktop_status')check(policy.desktop,'Desktop access disabled by local policy');if(isBase)return await base.execute(n,a);const result=await handlers.get(n)(a);return n==='desktop_snapshot'?result:ok(result);};return visualRequired&&!passiveVisualCalls.has(n)?await visual.withSession(n,handler):await handler()}catch(e){return fail(e.code?'Local operation failed: '+e.code:String(e.message))}});
     queue=task.catch(()=>{});return task;
   },close(){closed=true;for(const lease of visualLeases.values()){clearTimeout(lease.timer);lease.release();}visualLeases.clear();visual.close();clearInterval(interval);clearInterval(expiryTimer);uploads.clear();queue=queue.then(async()=>{for(const s of streams.values())await dropStream(s)}).catch(()=>{});for(const j of jobs.values())if(j.state==='running'||j.state==='cancelling')j.controller.abort();base.close();return queue}};
 }
