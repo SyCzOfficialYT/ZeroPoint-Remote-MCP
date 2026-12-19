@@ -83,12 +83,12 @@ function deviceStatus(){return [...devices.keys(),...(enrollment?.devices.keys()
 const log = (event, fields = {}) => console.log(JSON.stringify({time:new Date().toISOString(),event,...fields}));
 const reply = (res, code, body) => { res.writeHead(code, {'Content-Type':'application/json','Cache-Control':'no-store'}); res.end(JSON.stringify(body)); };
 const errorResult = text => ({isError:true,content:[{type:'text',text}]});
-async function authorize(req) {
+async function authorize(req, dashboardOnly=false) {
   const token = bearer(req.headers.authorization);
-  if (staticToken && equalSecret(token, staticToken)) return 'local-owner';
-  const service=access.authenticateService(token);if(service)return service;
+  if (!dashboardOnly && staticToken && equalSecret(token, staticToken)) return 'local-owner';
+  const service=dashboardOnly?null:access.authenticateService(token);if(service)return service;
   if (!jwks || !token) return null;
-  return verifyAccessToken(token,jwks,{issuer,audience,subjects:access.subjects,clientId:env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
+  return verifyAccessToken(token,jwks,{issuer,audience,subjects:access.subjects,clientId:dashboardOnly?'zeropoint-dashboard':env.ZP_OAUTH_CLIENT_ID,tokenType:env.ZP_OAUTH_TOKEN_TYPE});
 }
 function disconnect(id, device) {
   if (live.get(id) === device) {live.delete(id);lastSeen.set(id,new Date().toISOString());}
@@ -180,8 +180,11 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && path === '/health') return reply(res,200,{status:'ok'});
     if (req.method === 'GET' && issuer && (path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource'))
       return reply(res,200,{resource,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']});
+    if(req.method==='GET' && path==='/api/dashboard/config'){
+      return reply(res,200,{issuer:issuer||null,clientId:'zeropoint-dashboard',redirectUri:publicUrl+'/',scope:'openid zeropoint:access'});
+    }
     if(req.method==='GET' && path==='/'){
-      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' "+(issuer?new URL(issuer).origin:"")+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(dashboard);
     }
     if(path==='/api/identity/activate'){
       if(!identityProvisioner||!tenantStore)return reply(res,404,{error:'disabled'});
@@ -256,7 +259,9 @@ const server = http.createServer(async (req,res) => {
       if(req.headers.origin&&req.headers.origin!==publicUrl)return reply(res,403,{error:'invalid_origin'});
       if(req.method!=='POST')return reply(res,405,{error:'method_not_allowed'});
       const isRedeem=path==='/api/enrollment/redeem';
-      if(!isRedeem&&!equalSecret(bearer(req.headers.authorization),adminToken))return reply(res,401,{error:'unauthorized'});
+      const enrollmentAdmin=!!adminToken&&equalSecret(bearer(req.headers.authorization),adminToken);
+      const enrollmentActor=!isRedeem&&!enrollmentAdmin?await authorize(req,true):null;
+      if(!isRedeem&&!enrollmentAdmin&&!enrollmentActor)return reply(res,401,{error:'unauthorized'});
       let body;try{body=await smallJson(req);}catch{return reply(res,400,{error:'invalid_json'});}
       if(!body||typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
       if(isRedeem){
@@ -265,10 +270,25 @@ const server = http.createServer(async (req,res) => {
         log('device_enrolled',{device:body.id});
         return reply(res,200,result);
       }
+      let previousAssignments=null;
+      if(!enrollmentAdmin){
+        if(path==='/api/enrollment/issue'&&!registered(body.id)){
+          const entries=tenantStore?.list()||[];
+          const own=entries.filter(t=>t.members.some(m=>m.subject===enrollmentActor&&m.role==='operator'));
+          if(own.length===1&&!entries.some(t=>t.devices.includes(body.id))){
+            previousAssignments=structuredClone(entries);
+            own[0].devices.push(body.id);
+            try{tenantStore.replace(entries);}catch{return reply(res,409,{error:'assignment_failed'});}
+          }
+        }
+        const assigned=tenantStore?.list().find(t=>t.devices.includes(body.id)&&t.members.some(m=>m.subject===enrollmentActor&&m.role==='operator'));
+        if(!assigned)return reply(res,403,{error:'forbidden'});
+        body.tenant=assigned.id;
+      }
       if(path==='/api/enrollment/issue'){
         const tenant=tenantStore?.list().find(t=>t.devices.includes(body.id))?.id??null;
         if((body.tenant??null)!==tenant)return reply(res,409,{error:'tenant_assignment_mismatch'});
-        try{return reply(res,200,{...enrollment.issue(body.id),tenant});}catch{return reply(res,409,{error:'device_unavailable'});}
+        try{return reply(res,200,{...enrollment.issue(body.id),tenant});}catch{if(previousAssignments)tenantStore.replace(previousAssignments);return reply(res,409,{error:'device_unavailable'});}
       }
       if(path==='/api/enrollment/revoke'){
         if(typeof body.id!=='string'||!DEVICE_ID.test(body.id))return reply(res,400,{error:'invalid_device'});
@@ -285,12 +305,13 @@ const server = http.createServer(async (req,res) => {
     // No browser cross-origin access; non-browser MCP clients need no Origin.
     if (req.headers.origin && req.headers.origin !== publicUrl) return reply(res,403,{error:'invalid_origin'});
     const isAdmin=!!adminToken&&equalSecret(bearer(req.headers.authorization),adminToken);
-    const actor = path==='/api/status'&&isAdmin?'owner-admin':await authorize(req);
+    const actor = path==='/api/status'&&isAdmin?'owner-admin':(await authorize(req) || (path==='/api/status'?await authorize(req,true):null));
     if (!actor) {res.setHeader('WWW-Authenticate','Bearer'+(issuer?' resource_metadata="'+publicUrl+'/.well-known/oauth-protected-resource/mcp"':''));return reply(res,401,{error:'unauthorized'});}
     if(path==='/api/status'){
       if(!isAdmin&&!access.canListDevices(actor))return reply(res,403,{error:'forbidden'});
       if(req.method!=='GET')return reply(res,405,{error:'method_not_allowed'});
-      return reply(res,200,{version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:visibleStats(actor),metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
+      const ownTenants=tenantStore?.list().filter(t=>t.members.some(m=>m.subject===actor&&m.role==='operator'))||[];
+      return reply(res,200,{enrollableDevices:ownTenants.flatMap(t=>t.devices).filter(id=>!registered(id)),canEnroll:isAdmin||ownTenants.length>0,version:'0.9.0-rc.1',uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),devices:isAdmin?deviceStatus():deviceStatus().filter(d=>access.canSeeDevice(actor,d.id)),stats:isAdmin?stats:visibleStats(actor),metricsPersistent:!!env.ZP_METRICS_FILE,monthlyQuota:null,canManage:isAdmin});
     }
     if (req.method !== 'POST') {res.setHeader('Allow','POST');return reply(res,405,{error:'method_not_allowed'});}
     let bytes=0; const chunks=[];
