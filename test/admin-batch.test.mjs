@@ -87,7 +87,8 @@ test('P069 exact-subject viewer grant is enforced at discovery and call predicat
   const p=createAccessPolicy(JSON.stringify([{subject:'eve-viewer',tools:['admin-fixture__telemetry','admin-fixture__docker_action']}]),'owner');
   const ro={annotations:{readOnlyHint:true,destructiveHint:false}};
   const rw={annotations:{readOnlyHint:false,destructiveHint:true}};
-  assert.equal(p.canCall('owner','x',rw),true);
+  assert.equal(p.canCall('owner','x',rw),false);
+  assert.equal(p.canCall('owner','admin-fixture__docker_action',rw),true);
   assert.equal(p.canCall('eve-viewer','admin-fixture__telemetry',ro),true);
   assert.equal(p.canCall('eve-viewer','admin-fixture__docker_action',rw),false);
   assert.equal(p.canCall('eve-viewer','another__telemetry',ro),false);
@@ -466,14 +467,14 @@ test('Project-local development profiles, orchestration, and failure gating',{sk
   assert.throws(()=>normalizePolicy({terminal:true,sudoProfiles:true,profiles:[{id:'sudo',executable:'/usr/bin/id',args:['-u'],sudo:true,cwd:'project'}]}));
 });
 
-test('tenant access isolates discovery and invocation, preserves global owner and denies overlap',()=>{
+test('tenant access isolates discovery and invocation, isolates owner devices and denies overlap',()=>{
  const t=[{id:'alice-team',devices:['alice-pc'],members:[{subject:'alice',role:'operator'},{subject:'alice-ro',role:'viewer'}]},{id:'bob-team',devices:['bob-pc'],members:[{subject:'bob',role:'operator'}]}];
  const p=createAccessPolicy(undefined,'owner',JSON.stringify(t));
  const ro={annotations:{readOnlyHint:true,destructiveHint:false}},rw={annotations:{readOnlyHint:false,destructiveHint:true}};
  assert.equal(p.canSeeDevice('alice','alice-pc'),true);assert.equal(p.canSeeDevice('alice','bob-pc'),false);
  assert.equal(p.canCall('alice','alice-pc__write_file',rw),true);assert.equal(p.canCall('alice','bob-pc__read_file',ro),false);
  assert.equal(p.canCall('alice-ro','alice-pc__write_file',rw),false);assert.equal(p.canCall('alice-ro','alice-pc__read_file',ro),true);
- assert.equal(p.canCall('owner','bob-pc__write_file',rw),true);assert.equal(p.canCall('unknown','bob-pc__read_file',ro),false);
+ assert.equal(p.canCall('owner','bob-pc__write_file',rw),false);assert.equal(p.canSeeDevice('owner','bob-pc'),false);assert.equal(p.canCall('owner','owner-pc__write_file',rw),true);assert.equal(p.canCall('unknown','bob-pc__read_file',ro),false);
  assert.equal(p.canListDevices('alice'),true);assert.equal(p.canListDevices('unknown'),false);
  assert.throws(()=>createAccessPolicy(undefined,'owner',JSON.stringify([...t,{id:'duplicate',devices:['bob-pc'],members:[{subject:'other',role:'operator'}]}])));
  assert.throws(()=>createAccessPolicy(JSON.stringify([{subject:'legacy',tools:['bob-pc__read_file']}]),'owner',JSON.stringify(t)));

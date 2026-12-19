@@ -19,12 +19,12 @@ const command=[
  '$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name',
  'if(Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue){throw "Task already exists"}',
  '$action=New-ScheduledTaskAction -Execute '+ps(process.execPath)+' -Argument '+ps(agentArgs.map(arg).join(' '))+' -WorkingDirectory '+ps(root),
- '$trigger=New-ScheduledTaskTrigger -AtLogOn -User $user',
- '$principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited',
- '$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)',
+ '$trigger=New-ScheduledTaskTrigger -AtStartup',
+ '$principal=New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited',
+ '$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)',
  'Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null',
  'Start-ScheduledTask -TaskName $name'
 ].join('; ');
 const r=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(command,'utf16le').toString('base64')],{stdio:'inherit'});
 if(r.status!==0)throw Error('Scheduled task installation failed');
-console.log('Installed current-user logon task.');
+console.log('Installed background startup task (no interactive login required).');

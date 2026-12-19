@@ -33,7 +33,7 @@ services:
     volumes:
       - ./identity/local:/opt/keycloak/data/import:ro
     ports:
-      - "127.0.0.1:8788:8080"
+      - "127.0.0.1:${ZP_ID_TEST_PORT:-8788}:8080"
     networks: [identity]
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]

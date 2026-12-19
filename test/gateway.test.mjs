@@ -31,7 +31,7 @@ test('gateway authenticates clients and devices, discovers and routes calls', {t
   const dashboard=await fetch(base+'/');
   assert.equal(dashboard.status,200);
   assert.match(dashboard.headers.get('content-security-policy'),/frame-ancestors 'none'/);
-  assert.match(await dashboard.text(),/Device control center/);
+  assert.match(await dashboard.text(),/ZeroPoint Cloud/);
   const status=async()=>await (await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+clientToken}})).json();
   assert.equal((await status()).devices[0].online,false);
   assert.equal((await fetch(base+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+deviceToken}})).status,401);

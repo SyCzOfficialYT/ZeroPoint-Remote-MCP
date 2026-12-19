@@ -31,7 +31,7 @@ function availableTestImage(){
   }
   throw Error('No approved Keycloak test image is available in the registry');
 }
-const owner=randomUUID(),password=rand(),clientSecret=rand();
+const owner=randomUUID(),member=randomUUID(),password=rand(),clientSecret=rand();
 const dockerArgs=['compose','--env-file',envFile,'-f','compose.auth.yaml','-p','zp-auth-ci'];
 const compose=(...args)=>execFileSync('docker',[...dockerArgs,...args],{stdio:'inherit'});
 let proxy,gateway,client,oldCAs,created=false;
@@ -87,13 +87,14 @@ try{
   const realm=realmConfig(resource,clientId,callback,false);
   realm.clients[0].secret=clientSecret;
   realm.users=[{id:owner,username:'ci-owner',enabled:true,email:'ci-owner@example.invalid',emailVerified:true,firstName:'CI',lastName:'Owner',credentials:[{type:'password',value:password,temporary:false}]}];
+  realm.users.push({...realm.users[0],id:member,username:"ci-member",email:"ci-member@example.invalid"});
   mkdirSync(realmDir,{recursive:true});created=true;
   writeFileSync(realmDir+'/zeropoint-realm.json',JSON.stringify(realm),{flag:'wx',mode:0o644});
-  writeFileSync(envFile,['ZP_POSTGRES_IMAGE=postgres:17','ZP_KEYCLOAK_IMAGE='+availableTestImage(),'ZP_ID_ORIGIN='+origin,'ZP_ID_DB_PASSWORD='+rand(),'ZP_ID_ADMIN_USERNAME=ci-bootstrap','ZP_ID_ADMIN_PASSWORD='+rand()].join('\n')+'\n',{flag:'wx',mode:0o600});
+  writeFileSync(envFile,['ZP_ID_TEST_PORT=18890','ZP_POSTGRES_IMAGE=postgres:17','ZP_KEYCLOAK_IMAGE='+availableTestImage(),'ZP_ID_ORIGIN='+origin,'ZP_ID_DB_PASSWORD='+rand(),'ZP_ID_ADMIN_USERNAME=ci-bootstrap','ZP_ID_ADMIN_PASSWORD='+rand()].join('\n')+'\n',{flag:'wx',mode:0o600});
   proxy=https.createServer({key:readFileSync(key),cert:readFileSync(cert)},(req,res)=>{
     const headers={...req.headers,host:'127.0.0.1:18443','x-forwarded-host':'127.0.0.1:18443','x-forwarded-port':'18443','x-forwarded-proto':'https','x-forwarded-for':'127.0.0.1'};
     delete headers.forwarded;
-    const upstream=http.request({hostname:'127.0.0.1',port:8788,path:req.url,method:req.method,headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res);});
+    const upstream=http.request({hostname:'127.0.0.1',port:18890,path:req.url,method:req.method,headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res);});
     upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end();});req.pipe(upstream);
   });
   proxy.on('connection',s=>{socks.add(s);s.on('close',()=>socks.delete(s));});
@@ -102,13 +103,15 @@ try{
   let discovery;
   await until(async()=>{const r=await request(issuer+'/.well-known/openid-configuration');if(!r.ok)return false;discovery=await r.json();return true;},'Keycloak realm discovery',180000);
   assert.equal(discovery.issuer,issuer);assert.ok(discovery.code_challenge_methods_supported.includes('S256'));
+  async function loginAs(username,subject){
+  cookies.clear();
   const verifier=randomBytes(48).toString('base64url'),state=rand();
   const auth=new URL(discovery.authorization_endpoint);
   auth.search=new URLSearchParams({client_id:clientId,redirect_uri:callback,response_type:'code',scope:'openid zeropoint:access',state,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'}).toString();
   const initial=await follow(await request(auth));
   assert.ok(initial.response&&initial.response.ok,'Login page missing');
   const login=form(await initial.response.text(),'login');assert.ok(login,'Expected Keycloak login form');
-  login.values.set('username','ci-owner');login.values.set('password',password);login.values.set('login','Log in');
+  login.values.set('username',username);login.values.set('password',password);login.values.set('login','Log in');
   let result=await submit(login);
   assert.ok(result.response&&result.response.ok,'Expected consent page after login');
   const consent=form(await result.response.text(),'consent');assert.ok(consent,'Expected explicit consent form');
@@ -118,7 +121,11 @@ try{
   const exchange=()=>request(discovery.token_endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Authorization:'Basic '+Buffer.from(clientId+':'+clientSecret).toString('base64')},body:new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,code_verifier:verifier})});
   const tokenResponse=await exchange();assert.equal(tokenResponse.status,200,'PKCE exchange failed');
   const token=await tokenResponse.json();assert.ok(token.access_token);const claims=decodeJwt(token.access_token);
-  assert.equal(claims.sub,owner);assert.equal(claims.iss,issuer);assert.ok([claims.aud].flat().includes(resource));
+  assert.equal(claims.sub,subject);assert.equal(claims.iss,issuer);assert.ok([claims.aud].flat().includes(resource));
+  return {token,exchange};
+  }
+  const {token,exchange}=await loginAs("ci-owner",owner);
+  const {token:memberToken}=await loginAs("ci-member",member);
   assert.equal(token.expires_in,900,'Configured access token lifetime');
   assert.ok(token.refresh_token,'Refresh token missing');
   const refresh=(refreshToken)=>request(discovery.token_endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Authorization:'Basic '+Buffer.from(clientId+':'+clientSecret).toString('base64')},body:new URLSearchParams({grant_type:'refresh_token',refresh_token:refreshToken})});
@@ -131,7 +138,7 @@ try{
   assert.equal(secondRefresh.status,200,'The rotated refresh token must remain usable: '+(secondRefresh.ok?'ok':(await secondRefresh.clone().json()).error));
   const latest=await secondRefresh.json();
   assert.ok(latest.access_token&&latest.refresh_token);
-  gateway=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,NODE_EXTRA_CA_CERTS:cert,ZP_PUBLIC_URL:'https://mcp.example.invalid',ZP_BIND:'127.0.0.1',ZP_PORT:'18787',ZP_DEVICES:JSON.stringify({ci:rand()}),ZP_CLIENT_TOKEN:'',ZP_ADMIN_TOKEN:'',ZP_ENROLLMENT_FILE:'',ZP_METRICS_FILE:'',ZP_OAUTH_ISSUER:issuer,ZP_OAUTH_JWKS:discovery.jwks_uri,ZP_OAUTH_AUDIENCE:resource,ZP_OAUTH_OWNER_SUB:owner,ZP_OAUTH_CLIENT_ID:clientId,ZP_OAUTH_TOKEN_TYPE:'Bearer'},stdio:['ignore','pipe','pipe']});
+  gateway=spawn(process.execPath,['src/gateway.mjs'],{env:{...process.env,NODE_EXTRA_CA_CERTS:cert,ZP_PUBLIC_URL:'https://mcp.example.invalid',ZP_BIND:'127.0.0.1',ZP_PORT:'18787',ZP_DEVICES:JSON.stringify({ci:rand(),memberdev:rand()}),ZP_TENANT_POLICY:JSON.stringify([{id:"member",devices:["memberdev"],members:[{subject:member,role:"operator"}]}]),ZP_CLIENT_TOKEN:'',ZP_ADMIN_TOKEN:'',ZP_ENROLLMENT_FILE:'',ZP_METRICS_FILE:'',ZP_OAUTH_ISSUER:issuer,ZP_OAUTH_JWKS:discovery.jwks_uri,ZP_OAUTH_AUDIENCE:resource,ZP_OAUTH_OWNER_SUB:owner,ZP_OAUTH_CLIENT_ID:clientId,ZP_OAUTH_TOKEN_TYPE:'Bearer'},stdio:['ignore','pipe','pipe']});
   gateway.stdout.resume();gateway.stderr.resume();
   const base='http://127.0.0.1:18787';
   await until(async()=> (await fetch(base+'/health')).ok,'gateway startup',15000);
@@ -139,9 +146,23 @@ try{
   assert.equal((await fetch(base+'/api/status',{headers:{Authorization:'Bearer invalid'}})).status,401);
   const good=await fetch(base+'/api/status',{headers:{Authorization:'Bearer '+latest.access_token}});
   assert.equal(good.status,200,'Gateway must accept a real Keycloak token');
+  assert.deepEqual((await good.json()).devices.map(d=>d.id),["ci"]);
+  const memberStatus=await fetch(base+"/api/status",{headers:{Authorization:"Bearer "+memberToken.access_token}});
+  assert.equal(memberStatus.status,200);
+  assert.deepEqual((await memberStatus.json()).devices.map(d=>d.id),["memberdev"]);
   client=new Client({name:'keycloak-ci',version:'1'});
   await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+latest.access_token}}}));
   assert.ok((await client.listTools()).tools.some(t=>t.name==='list_paired_devices'));
+  const memberClient=new Client({name:'keycloak-member-ci',version:'1'});
+  try{
+    await memberClient.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+memberToken.access_token}}}));
+    for(const [c,own,other] of [[client,'ci','memberdev'],[memberClient,'memberdev','ci']]){
+      const listed=await c.callTool({name:'list_paired_devices',arguments:{}});
+      assert.deepEqual(JSON.parse(listed.content[0].text).map(d=>d.id),[own]);
+      assert.equal((await c.callTool({name:'ping_device',arguments:{device_id:other}})).isError,true);
+      assert.notEqual((await c.callTool({name:'ping_device',arguments:{device_id:own}})).isError,true);
+    }
+  }finally{await memberClient.close();}
   assert.equal((await refresh(token.refresh_token)).status,400,'Old refresh token replay must fail');
   assert.equal((await exchange()).status,400,'Authorization code replay must fail');
   console.log('Real Keycloak authorization, consent, S256 PKCE, token rotation, refresh, replay rejection and MCP gateway authentication passed.');

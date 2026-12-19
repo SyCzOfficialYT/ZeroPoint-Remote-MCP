@@ -8,7 +8,7 @@ export function realmConfig(rawResource,clientId,rawRedirect,publicClient=false)
   if(typeof clientId!=='string'||!/^[a-zA-Z0-9._-]{3,80}$/.test(clientId))throw Error('Invalid client ID');
   const redirect=secureUrl(rawRedirect,'https:');
   if(rawRedirect.includes('*'))throw Error('Wildcard redirects are forbidden');
-  return {
+  const config = {
     realm:'zeropoint',enabled:true,sslRequired:'all',registrationAllowed:false,
     resetPasswordAllowed:false,rememberMe:false,loginWithEmailAllowed:false,
     bruteForceProtected:true,accessTokenLifespan:900,ssoSessionIdleTimeout:604800,ssoSessionMaxLifespan:2592000,
@@ -24,6 +24,8 @@ export function realmConfig(rawResource,clientId,rawRedirect,publicClient=false)
       protocolMappers:[{name:'ZeroPoint owner subject',protocol:'openid-connect',protocolMapper:'oidc-sub-mapper',config:{'access.token.claim':'true','introspection.token.claim':'true'}}],
       defaultClientScopes:['basic','zeropoint:access'],optionalClientScopes:[]}]
   };
+  if(clientId!=='zeropoint-dashboard') config.clients.push({...config.clients[0],clientId:'zeropoint-dashboard',name:'ZeroPoint Cloud',publicClient:true,consentRequired:false,redirectUris:[resource.origin+'/'],webOrigins:[resource.origin]});
+  return config;
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   const [resource,id,redirect,mode='confidential']=process.argv.slice(2);
