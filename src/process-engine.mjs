@@ -117,7 +117,7 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
   const num=(minimum,maximum)=>({type:'integer',minimum,maximum});
   const name={type:'string',pattern:'^zp-[a-f0-9]{12}$'};
   const catalog=[
-    tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime. On a desktop-enabled admin agent, the access indicator remains visible throughout every job.',{executable:str(),args:{type:'array',maxItems:32,items:str()},timeout_ms:num(1000,86400000),cwd:str(),...(visualAcquire?{visual:{type:'boolean'}}:{})},['executable','args'],false),
+    tool('native_job_start','Start a long-running command as the local account, with stdin and up to 24 hours runtime. On a desktop-enabled admin agent, the access indicator remains visible throughout every job.',{executable:str(),args:{type:'array',maxItems:128,items:str(32768)},timeout_ms:num(1000,86400000),cwd:str(),...(visualAcquire?{visual:{type:'boolean'}}:{})},['executable','args'],false),
     tool('native_job_list','List native jobs.',{},[],true),
     tool('native_job_status','Get current state and output offsets of an existing native job.',{id},['id'],true),
     tool('system_process_list','List system processes visible to the local account, including PID and memory where supported. No command arguments or secrets.',{offset:num(0,100000),limit:num(1,200)},[],true),
@@ -126,7 +126,7 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
     tool('native_capabilities','Detect local application runtimes in PATH and supported standard installation locations.',{},[],true),
     tool('application_script_start','Start an existing workspace script through a detected built-in or locally configured application adapter. Returns a native job ID; requires the application to be installed and its scripting enabled. On a desktop-enabled admin agent, the access indicator remains visible for every application job, including background jobs.',{adapter:{type:'string',pattern:'^[a-z][a-z0-9_-]{0,31}$'},script:str(),timeout_ms:num(1000,86400000),...(visualAcquire?{visual:{type:'boolean'}}:{})},['adapter','script'],false),
     tool('native_job_read','Read output by absolute byte offset; includes base64.',{id,offset:num(0,Number.MAX_SAFE_INTEGER)},['id'],true),
-    tool('native_job_write','Write to job stdin or close it.',{id,text:str(16384),eof:{type:'boolean'}},['id','text'],false),
+    tool('native_job_write','Write to job stdin or close it.',{id,text:str(262144),eof:{type:'boolean'}},['id','text'],false),
     tool('native_job_stop','Request termination of an agent-owned job.',{id},['id'],false),
     ...(process.platform==='win32'?[]:[
       tool('shared_terminal_open','Open a dedicated tmux session; attach locally with the returned command.',{cwd:str()},[],false),
@@ -345,7 +345,7 @@ export function createNativeSessions(root,{applicationAdapters={},historyFile=nu
       }
       if(n==='native_job_write'){
         check(j.state==='running'&&!j.child.stdin.destroyed&&!j.child.stdin.writableEnded,'Job stdin unavailable');
-        const bytes=Buffer.byteLength(a.text);check(bytes<=16384&&j.input+bytes<=cap,'Input limit reached');j.input+=bytes;
+        const bytes=Buffer.byteLength(a.text);check(bytes<=262144&&j.input+bytes<=cap,'Input limit reached');j.input+=bytes;
         if(a.eof)j.child.stdin.end(a.text);else j.child.stdin.write(a.text);
         return ok({acceptedBytes:bytes,eof:!!a.eof});
       }
